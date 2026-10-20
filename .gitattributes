@@ -1,0 +1,5 @@
+# Windows launchers must keep CRLF line endings, byte for byte
+*.cmd -text
+*.bat -text
+# PowerShell and the rest: normal text
+*.ps1 text eol=crlf

@@ -1,0 +1,357 @@
+// Grab — content script.
+// Shows a download button over the video under the pointer, and remembers
+// what was right-clicked so the background can find full-size images.
+// It only reads the page; it doesn't hook the page's network requests.
+
+(() => {
+  if (window.__grabLoaded) return;
+  window.__grabLoaded = true;
+
+  const MIN_W = 200;
+  const MIN_H = 110;
+  const QUALITIES = [
+    ['best', 'Best quality'],
+    ['1080', '1080p'],
+    ['720', '720p'],
+    ['480', '480p'],
+    ['audio', 'Audio only (MP3)'],
+  ];
+
+  // ---------- right-click memory (works even on blocked sites) ----------
+
+  let lastContextTarget = null;
+  let lastContextPoint = null;
+  document.addEventListener('contextmenu', (e) => {
+    lastContextTarget = e.target;
+    lastContextPoint = [e.clientX, e.clientY];
+  }, true);
+
+  function largestSrcset(img) {
+    const sets = [img.srcset];
+    const picture = img.closest('picture');
+    if (picture) picture.querySelectorAll('source[srcset]').forEach((s) => sets.push(s.srcset));
+    let best = null;
+    let bestScore = 0;
+    for (const set of sets) {
+      if (!set) continue;
+      // candidates are "url 640w" or "url 2x"; URLs may contain commas, so split on ", "
+      for (const part of set.split(/,\s+/)) {
+        const [url, size = '1x'] = part.trim().split(/\s+/);
+        const n = parseFloat(size);
+        const score = size.endsWith('w') ? n : n * (img.naturalWidth || 1000);
+        if (url && score > bestScore) { bestScore = score; best = url; }
+      }
+    }
+    try { return best ? new URL(best, document.baseURI).href : null; } catch { return null; }
+  }
+
+  function videoAt(target, point) {
+    const direct = target && target.closest && target.closest('video');
+    if (direct) return direct;
+    if (!point) return null;
+    return document.elementsFromPoint(point[0], point[1]).find((el) => el.tagName === 'VIDEO') || null;
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg && msg.cmd === 'context') {
+      const t = lastContextTarget;
+      const img = t && t.closest && t.closest('img');
+      const video = videoAt(t, lastContextPoint);
+      sendResponse({
+        image: img ? largestSrcset(img) : null,
+        video: video ? resolveVideo(video) : null,
+      });
+    }
+  });
+
+  // ---------- which URL to hand to yt-dlp for a given <video> ----------
+
+  const abs = (href) => { try { return new URL(href, location.href).href; } catch { return null; } };
+  const linkIn = (root, sel) => {
+    const a = root && root.querySelector(sel);
+    return a ? abs(a.getAttribute('href')) : null;
+  };
+  const host = location.hostname.replace(/^(www|m|mobile)\./, '');
+
+  function sitePermalink(video) {
+    if (host.endsWith('youtube.com')) {
+      if (/^\/(watch|shorts\/)/.test(location.pathname) && video.closest('#movie_player, #shorts-player, ytd-reel-video-renderer')) {
+        return location.href;
+      }
+      const sel = 'a[href*="/watch?v="], a[href*="/shorts/"]';
+      const item = video.closest('ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-reel-item-renderer, ytd-grid-video-renderer');
+      if (item) return linkIn(item, sel);
+      // home-page hover previews are one shared player floating over the
+      // thumbnail: look for the thumbnail link underneath it
+      const r = video.getBoundingClientRect();
+      for (const el of document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2)) {
+        const a = el.closest && el.closest(sel);
+        if (a) return abs(a.getAttribute('href'));
+      }
+      return null;
+    }
+    if (host === 'x.com' || host === 'twitter.com') {
+      const article = video.closest('article');
+      const a = article && [...article.querySelectorAll('a[href*="/status/"]')].find((x) => x.querySelector('time'));
+      return a ? abs(a.getAttribute('href')) : null;
+    }
+    if (host.endsWith('reddit.com')) {
+      const post = video.closest('shreddit-post');
+      const p = post && post.getAttribute('permalink');
+      return p ? abs(p) : null;
+    }
+    if (host === 'instagram.com') {
+      if (/^\/(p|reel|reels|tv)\//.test(location.pathname)) return location.href;
+      return linkIn(video.closest('article'), 'a[href*="/p/"], a[href*="/reel/"]');
+    }
+    return null;
+  }
+
+  function resolveVideo(video) {
+    const page = location.href;
+    const permalink = sitePermalink(video);
+    if (permalink) return { url: permalink, page };
+    const src = video.currentSrc || video.src || '';
+    // a plain file URL is the exact video; blob:/MediaSource players need the page
+    if (/^https?:/.test(src)) return { url: src, page };
+    // unknown site + blob player: yt-dlp will likely say "Unsupported URL",
+    // so the menu leads with sniffed streams when there are any
+    return { url: page, page, fallback: true };
+  }
+
+  // ---------- the hover button ----------
+
+  let settings = { menu: true, blocklist: [] };
+
+  function blocked(list) {
+    const h = location.hostname;
+    return (list || []).some((p) => {
+      p = String(p).trim().toLowerCase().replace(/^\*\./, '');
+      return p && (h === p || h.endsWith('.' + p));
+    });
+  }
+
+  chrome.runtime.sendMessage({ cmd: 'settings' }).then((s) => {
+    if (!s || blocked(s.blocklist)) return;
+    settings = s;
+    installOverlay();
+  }).catch(() => { /* extension reloaded; this page needs a refresh */ });
+
+  function installOverlay() {
+    const holder = document.createElement('grab-overlay');
+    holder.style.cssText = 'all:initial;position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;';
+    const shadow = holder.attachShadow({ mode: 'closed' });
+    shadow.innerHTML = `
+      <style>
+        :host { all: initial; }
+        .wrap { position: fixed; display: none; font: 13px/1.2 system-ui, sans-serif; }
+        .wrap.show { display: block; }
+        button.main {
+          display: flex; align-items: center; gap: 6px; cursor: pointer;
+          padding: 6px 10px; border: 0; border-radius: 8px;
+          background: rgba(20, 20, 24, .82); color: #fff; font: inherit; font-weight: 600;
+          box-shadow: 0 2px 10px rgba(0,0,0,.35); backdrop-filter: blur(6px);
+        }
+        button.main:hover { background: #2563eb; }
+        button.main svg { width: 15px; height: 15px; }
+        .menu {
+          display: none; position: absolute; right: 0; top: calc(100% + 4px); min-width: 170px;
+          padding: 4px; border-radius: 8px; background: #1c1c21; color: #eee;
+          box-shadow: 0 6px 24px rgba(0,0,0,.45);
+        }
+        .menu.open { display: block; }
+        .menu button {
+          display: block; width: 100%; text-align: left; padding: 7px 10px; border: 0; border-radius: 6px;
+          background: none; color: inherit; font: inherit; cursor: pointer;
+        }
+        .menu button:hover { background: #2563eb; color: #fff; }
+        .menu button:disabled { opacity: .55; cursor: default; background: none; color: inherit; }
+        .menu .head { padding: 6px 10px 3px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #9ca3af; }
+        .menu .sep { height: 1px; margin: 4px 6px; background: #33333b; }
+        .menu .streams:empty, .menu .streams:empty + .sep { display: none; }
+      </style>
+      <div class="wrap">
+        <button class="main" title="Download this video">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+          <span class="label">Download</span>
+        </button>
+        <div class="menu"></div>
+      </div>`;
+    const wrap = shadow.querySelector('.wrap');
+    const mainBtn = shadow.querySelector('button.main');
+    const label = shadow.querySelector('.label');
+    const menu = shadow.querySelector('.menu');
+    const streamBox = document.createElement('div');
+    streamBox.className = 'streams';
+    const sep = document.createElement('div');
+    sep.className = 'sep';
+    menu.append(streamBox, sep);
+    for (const [q, text] of QUALITIES) {
+      const b = document.createElement('button');
+      b.textContent = text;
+      b.dataset.q = q;
+      menu.appendChild(b);
+    }
+    let streams = [];
+
+    async function loadStreams() {
+      try {
+        streams = (await chrome.runtime.sendMessage({ cmd: 'streams' })) || [];
+      } catch {
+        streams = [];
+      }
+      streamBox.replaceChildren();
+      const head = document.createElement('div');
+      head.className = 'head';
+      head.textContent = 'Detected streams';
+      streamBox.appendChild(head);
+      if (!streams.length) {
+        const none = document.createElement('button');
+        none.disabled = true;
+        none.textContent = 'None yet — play the video, then reopen';
+        streamBox.appendChild(none);
+        return;
+      }
+      streams.slice(0, 6).forEach((s, i) => {
+        const b = document.createElement('button');
+        b.textContent = s.label;
+        b.title = s.url;
+        b.dataset.stream = String(i);
+        b.disabled = s.drm;
+        streamBox.appendChild(b);
+      });
+    }
+
+    let current = null;   // the <video> the button belongs to
+    let hideTimer = null;
+    let busy = false;
+
+    const attach = () => {
+      const fs = document.fullscreenElement;
+      // a fullscreen <video> can't hold children; then the button just isn't shown
+      const parent = fs && fs.tagName !== 'VIDEO' ? fs : document.documentElement;
+      if (holder.parentNode !== parent) parent.appendChild(holder);
+    };
+    attach();
+    document.addEventListener('fullscreenchange', attach);
+
+    function place() {
+      if (!current || !current.isConnected) return hide(true);
+      const r = current.getBoundingClientRect();
+      wrap.style.top = `${Math.max(r.top + 10, 4)}px`;
+      wrap.style.left = `${Math.min(r.right, innerWidth) - wrap.offsetWidth - 10}px`;
+    }
+
+    function show(video) {
+      clearTimeout(hideTimer);
+      if (current !== video) {
+        current = video;
+        menu.classList.remove('open');
+        if (!busy) label.textContent = 'Download';
+      }
+      wrap.classList.add('show');
+      place();
+    }
+
+    function hide(now) {
+      if (menu.classList.contains('open') || busy) return;
+      clearTimeout(hideTimer);
+      const go = () => { wrap.classList.remove('show'); current = null; };
+      if (now) go(); else hideTimer = setTimeout(go, 400);
+    }
+
+    function videoUnder(x, y) {
+      let best = null;
+      let bestArea = Infinity;
+      for (const v of document.getElementsByTagName('video')) {
+        const r = v.getBoundingClientRect();
+        if (r.width < MIN_W || r.height < MIN_H) continue;
+        if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+        const area = r.width * r.height;
+        if (area < bestArea) { best = v; bestArea = area; }
+      }
+      return best;
+    }
+
+    let pending = null;
+    document.addEventListener('mousemove', (e) => {
+      if (e.composedPath().includes(holder)) { clearTimeout(hideTimer); return; }
+      pending = [e.clientX, e.clientY];
+      requestAnimationFrame(() => {
+        if (!pending) return;
+        const [x, y] = pending;
+        pending = null;
+        const v = videoUnder(x, y);
+        if (v) show(v); else hide(false);
+      });
+    }, { capture: true, passive: true });
+
+    addEventListener('scroll', () => { if (current) place(); }, { capture: true, passive: true });
+    addEventListener('resize', () => { if (current) place(); }, { passive: true });
+
+    async function grab(quality, stream) {
+      if (!current || busy) return;
+      menu.classList.remove('open');
+      busy = true;
+      label.textContent = 'Sending…';
+      const v = stream ? { url: stream.url, page: location.href, stream: true } : resolveVideo(current);
+      let res;
+      try {
+        res = await chrome.runtime.sendMessage({ cmd: 'grabVideo', ...v, title: document.title, quality });
+      } catch {
+        res = { ok: false, error: 'Extension was reloaded — refresh this page' };
+      }
+      label.textContent = res && res.ok ? 'Downloading ✓' : 'Failed';
+      mainBtn.title = res && res.ok ? 'Sent to Grab — see the toolbar icon for progress' : ((res && res.error) || 'Failed');
+      setTimeout(() => {
+        busy = false;
+        label.textContent = 'Download';
+        mainBtn.title = 'Download this video';
+      }, res && res.ok ? 2500 : 5000);
+    }
+
+    mainBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (busy || !current) return;
+      // sniffed streams only matter where yt-dlp is likely to fail; on known
+      // sites they'd just be the player's internal chunks
+      const fallback = !!resolveVideo(current).fallback;
+      if (settings.menu) {
+        if (menu.classList.contains('open')) { menu.classList.remove('open'); return; }
+        streams = [];
+        streamBox.replaceChildren();
+        menu.classList.add('open');
+        if (fallback) loadStreams();
+      } else if (fallback) {
+        loadStreams().then(() => grab('best', streams.find((s) => !s.drm)));
+      } else {
+        grab('best');
+      }
+    });
+    menu.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const b = e.target.closest('button');
+      if (!b || b.disabled) return;
+      if (b.dataset.stream) grab('best', streams[Number(b.dataset.stream)]);
+      else if (b.dataset.q) grab(b.dataset.q);
+    });
+    // don't let the page's player treat clicks on our button as play/pause
+    for (const type of ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'dblclick']) {
+      wrap.addEventListener(type, (e) => e.stopPropagation());
+    }
+    document.addEventListener('mousedown', (e) => {
+      if (!e.composedPath().includes(holder) && menu.classList.contains('open')) {
+        menu.classList.remove('open');
+        hide(false);
+      }
+    }, true);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && menu.classList.contains('open')) {
+        menu.classList.remove('open');
+        hide(false);
+      }
+    }, true);
+  }
+})();

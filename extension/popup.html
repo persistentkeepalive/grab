@@ -1,0 +1,70 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: #ffffff; --fg: #18181b; --muted: #71717a; --line: #e4e4e7; --card: #f4f4f5;
+    --accent: #2563eb; --ok: #16a34a; --bad: #dc2626;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #18181b; --fg: #f4f4f5; --muted: #a1a1aa; --line: #3f3f46; --card: #27272a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 380px; background: var(--bg); color: var(--fg); font: 13px/1.35 system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 14px; margin: 0; flex: 1; }
+  button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  .status { padding: 8px 12px; font-size: 12px; color: var(--muted); }
+  .status.bad { color: var(--bad); }
+  #jobs { max-height: 340px; overflow-y: auto; }
+  .empty { padding: 20px 12px; color: var(--muted); text-align: center; }
+  .job { padding: 9px 12px; border-bottom: 1px solid var(--line); }
+  .job .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .job .meta { display: flex; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 3px; align-items: center; }
+  .job .meta .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .job .meta button { padding: 1px 7px; font-size: 12px; }
+  .bar { height: 4px; background: var(--card); border-radius: 2px; margin-top: 5px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+  .job.done .bar > div { background: var(--ok); }
+  .job.error .bar > div { background: var(--bad); }
+  .job.paused .bar > div { background: #d97706; }
+  .job .err { color: var(--bad); font-size: 12px; margin-top: 3px; word-break: break-word; }
+  details { border-top: 1px solid var(--line); padding: 8px 12px 12px; }
+  summary { cursor: pointer; color: var(--muted); }
+  label { display: block; margin-top: 10px; }
+  select, textarea { width: 100%; font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px; margin-top: 4px; }
+  textarea { height: 80px; resize: vertical; font-family: ui-monospace, monospace; font-size: 12px; }
+  .hint { color: var(--muted); font-size: 11.5px; margin-top: 3px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Grab</h1>
+    <button id="open">Open folder</button>
+    <button id="clear" title="Remove finished items from this list (files stay)">Clear finished</button>
+  </header>
+  <div id="status" class="status">Checking helper…</div>
+  <div id="jobs"></div>
+  <details>
+    <summary>Settings</summary>
+    <label><input type="checkbox" id="menu"> Show quality menu (off = always best)</label>
+    <label>Use my browser login for downloads
+      <select id="cookies">
+        <option value="">Off</option>
+        <option value="chrome">Chrome</option>
+        <option value="brave">Brave</option>
+        <option value="chromium">Chromium</option>
+        <option value="firefox">Firefox</option>
+      </select>
+      <div class="hint">Needed for private/age-gated videos (Instagram, Facebook…). yt-dlp reads that browser's cookies locally.</div>
+    </label>
+    <label>Never show the button on (one domain per line)
+      <textarea id="blocklist" spellcheck="false"></textarea>
+      <div class="hint">Subdomains included. Reload open tabs after changing.</div>
+    </label>
+  </details>
+  <script src="popup.js"></script>
+</body>
+</html>

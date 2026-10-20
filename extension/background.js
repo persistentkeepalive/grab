@@ -1,0 +1,477 @@
+// Grab — background service worker.
+// Talks to the local helper (native host "local.grab") for videos and fast
+// link downloads; saves images itself through chrome.downloads.
+
+const HOST = 'local.grab';
+
+const DEFAULT_SETTINGS = {
+  menu: true,        // show the quality menu; false = always download best
+  cookies: '',       // '' | 'chrome' | 'chromium' | 'brave' | 'firefox'
+  blocklist: [
+    'atlaslabs.network',
+    'bitbucket.org',
+    'accounts.google.com',
+    'mail.google.com',
+  ],
+};
+
+async function getSettings() {
+  const { settings } = await chrome.storage.local.get('settings');
+  return { ...DEFAULT_SETTINGS, ...(settings || {}) };
+}
+
+async function native(msg) {
+  try {
+    return await chrome.runtime.sendNativeMessage(HOST, msg);
+  } catch (e) {
+    const text = String(e && e.message || e);
+    if (/not found/i.test(text)) {
+      return { ok: false, error: 'Grab helper is not installed — run install.sh', missingHost: true };
+    }
+    return { ok: false, error: text };
+  }
+}
+
+function notify(title, message) {
+  chrome.notifications.create({ type: 'basic', iconUrl: 'icons/icon-128.png', title, message: message || '' });
+}
+
+function flashBadge(text, color) {
+  chrome.action.setBadgeBackgroundColor({ color });
+  chrome.action.setBadgeText({ text });
+  setTimeout(() => chrome.action.setBadgeText({ text: '' }), 2500);
+}
+
+async function startVideo({ url, page, title, quality, stream }) {
+  const settings = await getSettings();
+  const res = await native({
+    cmd: 'start', kind: 'video', url, page, title,
+    quality: quality || 'best', cookies: settings.cookies,
+    // a sniffed playlist/file has no useful title of its own; name it after the page
+    stream: !!stream,
+  });
+  if (res && res.ok) flashBadge('↓', '#2563eb');
+  return res;
+}
+
+async function startFile({ url, page }) {
+  const res = await native({ cmd: 'start', kind: 'file', url, page });
+  if (res && res.ok) flashBadge('↓', '#2563eb');
+  return res;
+}
+
+// ---------- full-size images ----------
+
+// Each rule maps a thumbnail URL to the likely original. Every guess is
+// checked before use, so a wrong guess just falls back to what was clicked.
+const IMAGE_RULES = [
+  // X / Twitter: name=small|medium|large -> orig
+  (u) => u.hostname === 'pbs.twimg.com' && u.pathname.startsWith('/media/')
+    ? (u.searchParams.set('name', 'orig'), u) : null,
+  // Reddit previews -> i.redd.it original
+  (u) => {
+    if (u.hostname !== 'preview.redd.it') return null;
+    const base = u.pathname.split('/').pop();
+    const m = base.match(/-v0-([a-z0-9]+)\.(\w+)$/i);
+    return new URL(`https://i.redd.it/${m ? `${m[1]}.${m[2]}` : base}`);
+  },
+  // Pinterest sized folders -> originals
+  (u) => u.hostname === 'i.pinimg.com' && /^\/\d+x(\d+)?\//.test(u.pathname)
+    ? (u.pathname = u.pathname.replace(/^\/\d+x(\d+)?\//, '/originals/'), u) : null,
+  // Wikimedia thumbs
+  (u) => u.hostname === 'upload.wikimedia.org' && u.pathname.includes('/thumb/')
+    ? (u.pathname = u.pathname.replace('/thumb/', '/').replace(/\/[^/]+$/, ''), u) : null,
+  // Unsplash resize params
+  (u) => {
+    if (u.hostname !== 'images.unsplash.com') return null;
+    for (const p of ['w', 'h', 'q', 'fit', 'crop', 'auto', 'dpr', 'fm']) u.searchParams.delete(p);
+    return u;
+  },
+  // Google user content (Photos, Blogger, Play): =w400-h300... -> =s0
+  (u) => /\.googleusercontent\.com$/.test(u.hostname) && /=[swh]\d+[^/]*$/.test(u.pathname)
+    ? (u.pathname = u.pathname.replace(/=[swh]\d+[^/]*$/, '=s0'), u) : null,
+  // YouTube thumbnails -> maxres
+  (u) => /(^|\.)ytimg\.com$/.test(u.hostname) && /\/(hq|mq|sd)default\.jpg$/.test(u.pathname)
+    ? (u.pathname = u.pathname.replace(/\/(hq|mq|sd)default\.jpg$/, '/maxresdefault.jpg'), u) : null,
+  // WordPress-style size suffix: photo-300x200.jpg -> photo.jpg
+  (u) => /-\d{2,4}x\d{2,4}\.(jpe?g|png|webp|gif|avif)$/i.test(u.pathname)
+    ? (u.pathname = u.pathname.replace(/-\d{2,4}x\d{2,4}(\.\w+)$/, '$1'), u) : null,
+];
+
+function upgradeImageUrl(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  for (const rule of IMAGE_RULES) {
+    const out = rule(new URL(u));
+    if (out && out.href !== url) return out.href;
+  }
+  return null;
+}
+
+// Returns the content-type if `url` serves an image, else null.
+async function probeImage(url) {
+  for (const method of ['HEAD', 'GET']) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 6000);
+      const res = await fetch(url, {
+        method, credentials: 'include', signal: ctrl.signal,
+        headers: method === 'GET' ? { Range: 'bytes=0-1023' } : {},
+      });
+      clearTimeout(timer);
+      const type = (res.headers.get('content-type') || '').split(';')[0].trim();
+      if (res.ok && type.startsWith('image/')) return type;
+      if (method === 'HEAD' && res.status !== 405 && res.status !== 403) return null;
+    } catch {
+      // network error or timeout: try GET once, then give up
+    }
+  }
+  return null;
+}
+
+const EXT_FOR_TYPE = {
+  'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif',
+  'image/avif': 'avif', 'image/svg+xml': 'svg', 'image/bmp': 'bmp', 'image/heic': 'heic',
+};
+
+function imageFilename(url, type) {
+  let base = 'image';
+  try {
+    base = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'image');
+  } catch { /* keep default */ }
+  base = base.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^[.\s]+/, '').slice(0, 120) || 'image';
+  const ext = EXT_FOR_TYPE[type];
+  if (ext && !new RegExp(`\\.(${ext}|jpeg)$`, 'i').test(base)) {
+    base = base.replace(/\.(jpe?g|png|webp|gif|avif|image)$/i, '') + '.' + ext;
+  }
+  return `Grabbed/${base}`;
+}
+
+async function saveImage(srcUrl, hintUrl) {
+  if (!/^(https?|data):/.test(srcUrl)) {
+    notify('Can\'t save this image', 'It isn\'t a normal web address (blob/inline).');
+    return;
+  }
+  const candidates = [];
+  for (const u of [hintUrl, srcUrl]) {
+    if (!u) continue;
+    const up = upgradeImageUrl(u);
+    if (up) candidates.push(up);
+    candidates.push(u);
+  }
+  let chosen = srcUrl;
+  let type = null;
+  for (const c of [...new Set(candidates)]) {
+    if (c.startsWith('data:')) { chosen = c; break; }
+    type = await probeImage(c);
+    if (type) { chosen = c; break; }
+  }
+  try {
+    await chrome.downloads.download({
+      url: chosen,
+      filename: chosen.startsWith('data:') ? 'Grabbed/image' : imageFilename(chosen, type),
+      conflictAction: 'uniquify',
+      saveAs: false,
+    });
+    flashBadge('✓', '#16a34a');
+  } catch (e) {
+    notify('Image download failed', String(e && e.message || e));
+  }
+}
+
+// ---------- context menus ----------
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({ id: 'grab-image', title: 'Save full-size image', contexts: ['image'] });
+    chrome.contextMenus.create({ id: 'grab-video', title: 'Download this video', contexts: ['video'] });
+    chrome.contextMenus.create({ id: 'grab-link-video', title: 'Download video from this link', contexts: ['link'] });
+    chrome.contextMenus.create({ id: 'grab-link-file', title: 'Download link (fast, 16 connections)', contexts: ['link'] });
+    chrome.contextMenus.create({ id: 'grab-page', title: 'Download video on this page', contexts: ['page'] });
+  });
+});
+
+// Ask the content script in the clicked frame what was under the pointer.
+async function contextInfo(tab, frameId) {
+  try {
+    return await chrome.tabs.sendMessage(tab.id, { cmd: 'context' }, { frameId });
+  } catch {
+    return null; // no content script there (chrome:// page, blocked site, not reloaded since install)
+  }
+}
+
+function reportStart(res) {
+  if (!res || !res.ok) notify('Grab couldn\'t start', (res && res.error) || 'Unknown error');
+}
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  const page = info.frameUrl || info.pageUrl;
+  switch (info.menuItemId) {
+    case 'grab-image': {
+      const ctx = await contextInfo(tab, info.frameId);
+      await saveImage(info.srcUrl, ctx && ctx.image);
+      break;
+    }
+    case 'grab-video': {
+      const ctx = await contextInfo(tab, info.frameId);
+      let v = (ctx && ctx.video) || { url: /^https?:/.test(info.srcUrl || '') ? info.srcUrl : page, page };
+      if (v.fallback) {
+        const s = (await streamsForMenu(tab.id)).find((x) => !x.drm);
+        if (s) v = { url: s.url, page: v.page, stream: true };
+      }
+      reportStart(await startVideo({ ...v, title: tab.title }));
+      break;
+    }
+    case 'grab-link-video':
+      reportStart(await startVideo({ url: info.linkUrl, page }));
+      break;
+    case 'grab-link-file':
+      reportStart(await startFile({ url: info.linkUrl, page }));
+      break;
+    case 'grab-page':
+      reportStart(await startVideo({ url: tab.url, page: tab.url, title: tab.title }));
+      break;
+  }
+});
+
+// ---------- messages from content script and popup ----------
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  (async () => {
+    switch (msg && msg.cmd) {
+      case 'grabVideo':
+        return startVideo(msg);
+      case 'streams':
+        return sender.tab ? streamsForMenu(sender.tab.id) : [];
+      case 'settings':
+        return getSettings();
+      case 'native': // popup passthrough: ping / list / cancel / clear / open
+        if (!['ping', 'list', 'cancel', 'pause', 'resume', 'clear', 'open'].includes(msg.msg && msg.msg.cmd)) {
+          return { ok: false, error: 'not allowed' };
+        }
+        return native(msg.msg);
+      default:
+        return { ok: false, error: 'unknown message' };
+    }
+  })().then(sendResponse, (e) => sendResponse({ ok: false, error: String(e) }));
+  return true;
+});
+
+// ---------- stream sniffer ----------
+//
+// Watches the *addresses* of requests tabs make (never their contents) and
+// remembers video playlists (.m3u8 / .mpd) and large direct video files, so
+// the download button has something to offer on sites yt-dlp doesn't know.
+// Each playlist is fetched once to label it (quality, length) and to spot
+// DRM, which Grab won't try to download.
+
+const MAX_PER_TAB = 20;
+const PLAYLIST_TYPES = /^(application\/(vnd\.apple\.mpegurl|x-mpegurl|dash\+xml)|audio\/(x-)?mpegurl)$/i;
+const PLAYLIST_EXT = /\.(m3u8|mpd)(?:$|[?#])/i;
+const SEGMENT_EXT = /\.(ts|m4s|m4v|m4a|aac|vtt|webvtt|key|cmfv|cmfa)(?:$|[?#])/i;
+const MIN_DIRECT_BYTES = 2 * 1024 * 1024;
+
+const storeKey = (tabId) => `streams:${tabId}`;
+
+async function getStreams(tabId) {
+  const key = storeKey(tabId);
+  const got = await chrome.storage.session.get(key);
+  return got[key] || [];
+}
+
+async function setStreams(tabId, list) {
+  await chrome.storage.session.set({ [storeKey(tabId)]: list });
+}
+
+// storage.session writes are async; serialise per tab so concurrent
+// detections don't overwrite each other
+const tabLocks = new Map();
+function withTab(tabId, fn) {
+  const prev = tabLocks.get(tabId) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  tabLocks.set(tabId, next.catch(() => {}));
+  return next;
+}
+
+function header(headers, name) {
+  const h = (headers || []).find((x) => x.name.toLowerCase() === name);
+  return h ? h.value : '';
+}
+
+function totalBytes(headers) {
+  const range = header(headers, 'content-range').match(/\/(\d+)\s*$/);
+  if (range) return Number(range[1]);
+  return Number(header(headers, 'content-length')) || 0;
+}
+
+function hostBlocked(url, list) {
+  let h;
+  try { h = new URL(url).hostname; } catch { return false; }
+  return (list || []).some((p) => {
+    p = String(p).trim().toLowerCase().replace(/^\*\./, '');
+    return p && (h === p || h.endsWith('.' + p));
+  });
+}
+
+// ---------- playlist inspection ----------
+
+function fmtDuration(sec) {
+  if (!sec || !isFinite(sec)) return '';
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = String(sec % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}
+
+function isoDuration(iso) {
+  const m = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(iso || '');
+  if (!m) return 0;
+  const [, d = 0, h = 0, min = 0, s = 0] = m.map((x) => Number(x) || 0);
+  return d * 86400 + h * 3600 + min * 60 + s;
+}
+
+function inspectHls(text, url) {
+  const info = { format: 'HLS', children: [] };
+  if (/#EXT-X-KEY:[^\n]*(METHOD=SAMPLE-AES|KEYFORMAT="?(com\.widevine|com\.apple\.streamingkeydelivery|com\.microsoft\.playready|urn:uuid))/i.test(text) ||
+      /#EXT-X-SESSION-KEY:[^\n]*METHOD=SAMPLE-AES/i.test(text)) {
+    info.drm = true;
+  }
+  if (/#EXT-X-STREAM-INF/i.test(text)) {
+    info.master = true;
+    let height = 0;
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const m = /RESOLUTION=\d+x(\d+)/i.exec(lines[i]);
+      if (/^#EXT-X-STREAM-INF/i.test(lines[i]) && m) height = Math.max(height, Number(m[1]));
+      if (lines[i] && !lines[i].startsWith('#')) {
+        try { info.children.push(new URL(lines[i].trim(), url).href); } catch { /* skip */ }
+      }
+    }
+    // alternate audio/subtitle renditions are children too
+    for (const m of text.matchAll(/#EXT-X-MEDIA:[^\n]*URI="([^"]+)"/gi)) {
+      try { info.children.push(new URL(m[1], url).href); } catch { /* skip */ }
+    }
+    info.height = height || null;
+  } else {
+    let total = 0;
+    for (const m of text.matchAll(/#EXTINF:([\d.]+)/gi)) total += Number(m[1]);
+    info.duration = total || null;
+    info.live = !/#EXT-X-ENDLIST/i.test(text);
+  }
+  return info;
+}
+
+function inspectDash(text) {
+  const info = { format: 'DASH', children: [] };
+  if (/<ContentProtection\b/i.test(text)) info.drm = true;
+  const dur = /mediaPresentationDuration="([^"]+)"/i.exec(text);
+  info.duration = dur ? isoDuration(dur[1]) : null;
+  info.live = /type="dynamic"/i.test(text);
+  let height = 0;
+  for (const m of text.matchAll(/<Representation\b[^>]*\bheight="(\d+)"/gi)) height = Math.max(height, Number(m[1]));
+  info.height = height || null;
+  return info;
+}
+
+async function inspectPlaylist(url, isDash) {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    const res = await fetch(url, { credentials: 'include', signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const text = (await res.text()).slice(0, 2_000_000);
+    if (isDash || /<MPD\b/i.test(text)) return inspectDash(text);
+    if (text.trimStart().startsWith('#EXTM3U')) return inspectHls(text, url);
+    return null; // not actually a playlist
+  } catch {
+    return null;
+  }
+}
+
+function labelFor(s) {
+  if (s.drm) return 'DRM-protected — can\'t download';
+  const parts = [];
+  if (s.height) parts.push(`${s.height}p`);
+  parts.push(s.kind === 'direct' ? (s.mime || 'video file').replace(/^video\//, '').toUpperCase() : s.format);
+  if (s.live) parts.push('live');
+  else if (s.duration) parts.push(fmtDuration(s.duration));
+  if (s.kind === 'direct' && s.bytes) parts.push(`${(s.bytes / 1048576).toFixed(0)} MB`);
+  return parts.join(' · ');
+}
+
+// ---------- detection ----------
+
+async function record(tabId, entry) {
+  return withTab(tabId, async () => {
+    const list = await getStreams(tabId);
+    if (list.some((s) => s.url === entry.url)) return;
+    // a variant of a master we already have isn't worth listing separately
+    if (list.some((s) => s.children && s.children.includes(entry.url))) return;
+    list.unshift(entry);
+    // and if this is a master, drop variants already listed
+    const kids = new Set(entry.children || []);
+    const kept = list.filter((s) => s === entry || !kids.has(s.url));
+    await setStreams(tabId, kept.slice(0, MAX_PER_TAB));
+  });
+}
+
+async function onHeaders(details) {
+  if (details.tabId < 0 || details.method !== 'GET' || details.statusCode >= 400) return;
+  const url = details.url;
+  if (!/^https?:/.test(url)) return;
+  // YouTube's media servers: split audio/video chunks, handled by yt-dlp anyway
+  if (/(^|\.)googlevideo\.com$/.test(new URL(url).hostname)) return;
+  const type = header(details.responseHeaders, 'content-type').split(';')[0].trim().toLowerCase();
+
+  const isPlaylist = PLAYLIST_TYPES.test(type) || (PLAYLIST_EXT.test(url) && !type.startsWith('text/html'));
+  const isDirect = !isPlaylist && /^video\/(mp4|webm|quicktime|x-matroska|ogg)$/.test(type) &&
+    !SEGMENT_EXT.test(url) && totalBytes(details.responseHeaders) >= MIN_DIRECT_BYTES;
+  if (!isPlaylist && !isDirect) return;
+
+  let tab;
+  try { tab = await chrome.tabs.get(details.tabId); } catch { return; }
+  const settings = await getSettings();
+  if (hostBlocked(tab.url, settings.blocklist)) return;
+
+  const known = await getStreams(details.tabId);
+  if (known.some((s) => s.url === url || (s.children && s.children.includes(url)))) return;
+
+  let entry;
+  if (isPlaylist) {
+    const info = await inspectPlaylist(url, /dash/.test(type) || /\.mpd(?:$|[?#])/i.test(url));
+    if (!info) return;
+    entry = { kind: 'playlist', url, ...info };
+  } else {
+    entry = { kind: 'direct', url, mime: type, bytes: totalBytes(details.responseHeaders), children: [] };
+  }
+  entry.page = details.documentUrl || tab.url;
+  entry.seen = Date.now();
+  entry.label = labelFor(entry);
+  await record(details.tabId, entry);
+}
+
+chrome.webRequest.onHeadersReceived.addListener(
+  (d) => { onHeaders(d).catch(() => {}); },
+  { urls: ['http://*/*', 'https://*/*'], types: ['xmlhttprequest', 'media', 'other'] },
+  ['responseHeaders'],
+);
+
+// forget a tab's streams when it closes or loads a new page
+chrome.tabs.onRemoved.addListener((tabId) => {
+  withTab(tabId, () => chrome.storage.session.remove(storeKey(tabId)));
+});
+// a new URL starting to load: the old page's streams are stale (single-page
+// sites may also land here when they switch video, which is what we want)
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.status === 'loading' && change.url) {
+    withTab(tabId, () => chrome.storage.session.remove(storeKey(tabId)));
+  }
+});
+
+// what the button menu shows, newest first
+async function streamsForMenu(tabId) {
+  const list = await getStreams(tabId);
+  return list.map(({ url, label, drm, live, kind, page }) => ({ url, label, drm: !!drm, live: !!live, kind, page }));
+}
