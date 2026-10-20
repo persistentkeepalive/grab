@@ -18,9 +18,7 @@ def main():
         print(__doc__.strip())
         return 2
     target = sys.argv[1]
-    if target.lower().endswith((".bat", ".cmd")):
-        cmd = ["cmd", "/d", "/s", "/c", f'"{target}" {ORIGIN}']  # how Chrome starts .bat hosts
-    elif target.endswith(".py"):
+    if target.endswith(".py"):
         cmd = [sys.executable, target, ORIGIN]
     else:
         cmd = [target, ORIGIN]

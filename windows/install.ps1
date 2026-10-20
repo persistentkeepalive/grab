@@ -100,6 +100,11 @@ if (-not $Python) {
     Say "Python wasn't found after installing. Open a new terminal and run install.cmd again." 'Red'
     exit 1
 }
+& $Python -c "import sys; sys.exit(sys.version_info < (3, 8))"
+if ($LASTEXITCODE -ne 0) {
+    Say "Python at $Python is older than 3.8. Run: winget install Python.Python.3.13 --scope user, then run install.cmd again." 'Red'
+    exit 1
+}
 Say "  python: $Python"
 
 # ---------- 2. files ----------

@@ -7,11 +7,12 @@ const HOST = 'local.grab';
 const DEFAULT_SETTINGS = {
   menu: true,        // show the quality menu; false = always download best
   cookies: '',       // '' | 'chrome' | 'chromium' | 'brave' | 'firefox'
+  // sign-in and mail pages; add your own (bank, work tools) in the popup
   blocklist: [
-    'atlaslabs.network',
-    'bitbucket.org',
     'accounts.google.com',
     'mail.google.com',
+    'login.microsoftonline.com',
+    'outlook.live.com',
   ],
 };
 
@@ -166,17 +167,22 @@ async function saveImage(srcUrl, hintUrl) {
     type = await probeImage(c);
     if (type) { chosen = c; break; }
   }
-  try {
-    await chrome.downloads.download({
-      url: chosen,
-      filename: chosen.startsWith('data:') ? 'Grabbed/image' : imageFilename(chosen, type),
-      conflictAction: 'uniquify',
-      saveAs: false,
-    });
-    flashBadge('✓', '#16a34a');
-  } catch (e) {
-    notify('Image download failed', String(e && e.message || e));
+  const name = chosen.startsWith('data:') ? 'Grabbed/image' : imageFilename(chosen, type);
+  const ext = (name.match(/\.\w+$/) || [''])[0];
+  // Chrome refuses some names (e.g. Windows-reserved "CON.jpg"); then use a plain one
+  for (const filename of [name, `Grabbed/image-${Date.now()}${ext}`]) {
+    try {
+      await chrome.downloads.download({ url: chosen, filename, conflictAction: 'uniquify', saveAs: false });
+      flashBadge('✓', '#16a34a');
+      return;
+    } catch (e) {
+      if (!/filename/i.test(String(e && e.message))) {
+        notify('Image download failed', String(e && e.message || e));
+        return;
+      }
+    }
   }
+  notify('Image download failed', 'Chrome refused the file name.');
 }
 
 // ---------- context menus ----------
@@ -460,7 +466,9 @@ chrome.webRequest.onHeadersReceived.addListener(
 
 // forget a tab's streams when it closes or loads a new page
 chrome.tabs.onRemoved.addListener((tabId) => {
-  withTab(tabId, () => chrome.storage.session.remove(storeKey(tabId)));
+  withTab(tabId, () => chrome.storage.session.remove(storeKey(tabId)))
+    .catch(() => {})
+    .finally(() => tabLocks.delete(tabId));
 });
 // a new URL starting to load: the old page's streams are stale (single-page
 // sites may also land here when they switch video, which is what we want)

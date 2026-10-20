@@ -206,8 +206,18 @@ def spawn_worker(job):
 def request_stop(job, what):
     """Ask a running worker to 'pause' or 'cancel'."""
     if WINDOWS:
+        # written whole then renamed into place, so the worker never sees a
+        # half-written (empty) request
         JOBS_DIR.mkdir(parents=True, exist_ok=True)
-        control_path(job["id"]).write_text(what, encoding="utf-8")
+        ctl = control_path(job["id"])
+        tmp = ctl.with_suffix(f".{os.getpid()}.ctltmp")
+        tmp.write_text(what, encoding="utf-8")
+        for _ in range(40):
+            try:
+                os.replace(tmp, ctl)
+                return
+            except PermissionError:  # the worker is reading the previous one
+                time.sleep(0.05)
     elif what == "cancel":
         # worker is a session leader: this reaches it and yt-dlp/aria2/ffmpeg
         os.killpg(job["pid"], signal.SIGTERM)
@@ -292,7 +302,8 @@ def cmd_list(_msg):
             if not job:
                 continue
             queued_at = job.get("queued_at") or job.get("started", 0)
-            if job.get("status") in ACTIVE and not worker_alive(job) and time.time() - queued_at > 10:
+            # generous: a first Python start on Windows (with antivirus) can be slow
+            if job.get("status") in ACTIVE and not worker_alive(job) and time.time() - queued_at > 30:
                 job["status"] = "error"
                 job["error"] = job.get("error") or "worker stopped unexpectedly"
             jobs.append(job)
@@ -545,15 +556,18 @@ class Stop:
 def install_stop_handlers(job, stop):
     if WINDOWS:
         ctl = control_path(job["id"])
-        ctl.unlink(missing_ok=True)  # a stale request from an earlier run
+        try:
+            ctl.unlink(missing_ok=True)  # a stale request from an earlier run
+        except OSError:
+            pass
 
         def watch():
             while not stop.finished.wait(0.5):
                 try:
                     what = ctl.read_text(encoding="utf-8").strip()
-                except OSError:
+                    ctl.unlink()
+                except OSError:  # not there, or locked for a moment: next round
                     continue
-                ctl.unlink(missing_ok=True)
                 if what in ("pause", "cancel"):
                     if what == "pause":
                         stop.paused = True

@@ -26,6 +26,33 @@
     lastContextPoint = [e.clientX, e.clientY];
   }, true);
 
+  // Candidates are "URL [descriptor]" separated by commas. A URL runs to the
+  // next whitespace and may itself contain commas (CDN resize params), so this
+  // follows the HTML spec's tokenizer instead of splitting on ",".
+  function parseSrcset(set) {
+    const out = [];
+    let i = 0;
+    while (i < set.length) {
+      while (i < set.length && /[\s,]/.test(set[i])) i++;
+      if (i >= set.length) break;
+      let j = i;
+      while (j < set.length && !/\s/.test(set[j])) j++;
+      let url = set.slice(i, j);
+      i = j;
+      let desc = '';
+      if (/,$/.test(url)) {
+        url = url.replace(/,+$/, '');
+      } else {
+        let k = i;
+        while (k < set.length && set[k] !== ',') k++;
+        desc = set.slice(i, k).trim();
+        i = k + 1;
+      }
+      if (url) out.push([url, desc || '1x']);
+    }
+    return out;
+  }
+
   function largestSrcset(img) {
     const sets = [img.srcset];
     const picture = img.closest('picture');
@@ -34,9 +61,7 @@
     let bestScore = 0;
     for (const set of sets) {
       if (!set) continue;
-      // candidates are "url 640w" or "url 2x"; URLs may contain commas, so split on ", "
-      for (const part of set.split(/,\s+/)) {
-        const [url, size = '1x'] = part.trim().split(/\s+/);
+      for (const [url, size] of parseSrcset(set)) {
         const n = parseFloat(size);
         const score = size.endsWith('w') ? n : n * (img.naturalWidth || 1000);
         if (url && score > bestScore) { bestScore = score; best = url; }
@@ -72,9 +97,12 @@
     return a ? abs(a.getAttribute('href')) : null;
   };
   const host = location.hostname.replace(/^(www|m|mobile)\./, '');
+  const onSite = (domain) => host === domain || host.endsWith('.' + domain);
 
   function sitePermalink(video) {
-    if (host.endsWith('youtube.com')) {
+    if (onSite('youtube.com') || onSite('youtube-nocookie.com')) {
+      // a YouTube player embedded in another site: the frame's own URL is the video
+      if (location.pathname.startsWith('/embed/')) return location.href;
       if (/^\/(watch|shorts\/)/.test(location.pathname) && video.closest('#movie_player, #shorts-player, ytd-reel-video-renderer')) {
         return location.href;
       }
@@ -95,7 +123,7 @@
       const a = article && [...article.querySelectorAll('a[href*="/status/"]')].find((x) => x.querySelector('time'));
       return a ? abs(a.getAttribute('href')) : null;
     }
-    if (host.endsWith('reddit.com')) {
+    if (onSite('reddit.com')) {
       const post = video.closest('shreddit-post');
       const p = post && post.getAttribute('permalink');
       return p ? abs(p) : null;

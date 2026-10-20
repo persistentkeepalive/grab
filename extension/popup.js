@@ -2,12 +2,22 @@
 
 const $ = (id) => document.getElementById(id);
 const native = (msg) => chrome.runtime.sendMessage({ cmd: 'native', msg });
+const baseName = (p) => p.split(/[\\/]/).pop();  // Linux and Windows paths
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text != null) e.textContent = text;
   return e;
+}
+
+let noticeTimer = null;
+function notice(text) {
+  const n = $('notice');
+  n.textContent = text;
+  n.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { n.hidden = true; }, 6000);
 }
 
 function describe(job) {
@@ -24,66 +34,106 @@ function describe(job) {
   }
 }
 
+// ---------- download list ----------
+
+// Rows are built once per job and only rebuilt when its state changes, so a
+// button doesn't vanish under the pointer every time progress updates.
+const rows = new Map();  // job id -> { row, sig }
+const structure = (job) => [job.status, job.file, job.title, job.error].join('\u0000');
+
+function buildRow(job) {
+  const row = el('div', `job ${job.status}`);
+  const title = el('div', 'title', job.file ? baseName(job.file) : (job.title || job.url));
+  title.title = job.url;
+  row.appendChild(title);
+
+  const bar = el('div', 'bar');
+  bar.appendChild(el('div'));
+  row.appendChild(bar);
+
+  const meta = el('div', 'meta');
+  meta.appendChild(el('span', '', job.kind === 'file' ? 'File' : (job.quality === 'audio' ? 'Audio' : 'Video')));
+  meta.appendChild(el('span', 'grow desc'));
+  const action = (text, cmd, hint, extra) => {
+    const b = el('button', '', text);
+    if (hint) b.title = hint;
+    b.onclick = async () => {
+      b.disabled = true;
+      const res = await native({ cmd, id: job.id, ...extra });
+      if (res && !res.ok && res.error) notice(res.error);
+      b.disabled = false;
+      refresh();
+    };
+    meta.appendChild(b);
+  };
+  if (job.status === 'running') {
+    action('Pause', 'pause');
+    action('Cancel', 'cancel');
+  } else if (job.status === 'queued') {
+    action('Cancel', 'cancel');
+  } else if (job.status === 'paused') {
+    action('Resume', 'resume');
+    action('Cancel', 'cancel', 'Stop for good (the partial file is kept)');
+  } else if (job.status === 'error' || job.status === 'cancelled') {
+    action('Retry', 'resume', 'Try again, continuing from any partial download');
+  } else if (job.status === 'done' && job.file) {
+    action('Open', 'open', null, { file: true });
+    action('Folder', 'open');
+  }
+  row.appendChild(meta);
+  if (job.status === 'error' && job.error) row.appendChild(el('div', 'err', job.error));
+  return row;
+}
+
+function updateRow(row, job) {
+  row.querySelector('.bar > div').style.width = `${job.status === 'done' ? 100 : (job.percent || 0)}%`;
+  row.querySelector('.desc').textContent = describe(job);
+}
+
 function render(jobs) {
   const box = $('jobs');
-  box.replaceChildren();
   if (!jobs.length) {
-    box.appendChild(el('div', 'empty', 'No downloads yet. Hover a video and press Download, or right-click an image.'));
+    rows.clear();
+    box.replaceChildren(el('div', 'empty', 'No downloads yet. Hover a video and press Download, or right-click an image.'));
     return;
   }
-  for (const job of jobs) {
-    const row = el('div', `job ${job.status}`);
-    const name = job.file ? job.file.split('/').pop() : (job.title || job.url);
-    const title = el('div', 'title', name);
-    title.title = job.url;
-    row.appendChild(title);
-
-    const bar = el('div', 'bar');
-    const fill = el('div');
-    fill.style.width = `${job.status === 'done' ? 100 : (job.percent || 0)}%`;
-    bar.appendChild(fill);
-    row.appendChild(bar);
-
-    const meta = el('div', 'meta');
-    meta.appendChild(el('span', '', job.kind === 'file' ? 'File' : (job.quality === 'audio' ? 'Audio' : 'Video')));
-    meta.appendChild(el('span', 'grow', describe(job)));
-    const action = (text, cmd, title) => {
-      const b = el('button', '', text);
-      if (title) b.title = title;
-      b.onclick = async () => {
-        b.disabled = true;
-        const res = await native({ cmd, id: job.id });
-        if (res && !res.ok && res.error) alert(res.error);
-        refresh();
-      };
-      meta.appendChild(b);
-    };
-    if (job.status === 'running') {
-      action('Pause', 'pause');
-      action('Cancel', 'cancel');
-    } else if (job.status === 'queued') {
-      action('Cancel', 'cancel');
-    } else if (job.status === 'paused') {
-      action('Resume', 'resume');
-      action('Cancel', 'cancel', 'Stop for good (the partial file is kept)');
-    } else if (job.status === 'error' || job.status === 'cancelled') {
-      action('Retry', 'resume', 'Try again, continuing from any partial download');
-    } else if (job.status === 'done' && job.file) {
-      const play = el('button', '', 'Open');
-      play.onclick = () => native({ cmd: 'open', id: job.id, file: true });
-      const dir = el('button', '', 'Folder');
-      dir.onclick = () => native({ cmd: 'open', id: job.id });
-      meta.append(play, dir);
+  const empty = box.querySelector('.empty');
+  if (empty) empty.remove();
+  const seen = new Set();
+  jobs.forEach((job, i) => {
+    seen.add(job.id);
+    let entry = rows.get(job.id);
+    const sig = structure(job);
+    if (!entry || entry.sig !== sig) {
+      const row = buildRow(job);
+      if (entry) entry.row.replaceWith(row);
+      entry = { row, sig };
+      rows.set(job.id, entry);
     }
-    row.appendChild(meta);
-    if (job.status === 'error' && job.error) row.appendChild(el('div', 'err', job.error));
-    box.appendChild(row);
+    updateRow(entry.row, job);
+    if (box.children[i] !== entry.row) box.insertBefore(entry.row, box.children[i] || null);
+  });
+  for (const [id, entry] of rows) {
+    if (!seen.has(id)) {
+      entry.row.remove();
+      rows.delete(id);
+    }
   }
 }
 
 async function refresh() {
   const res = await native({ cmd: 'list' });
   if (res && res.ok) render(res.jobs);
+}
+
+// one refresh at a time: the helper is a fresh process per call, which can
+// take longer than a second on a slow machine
+async function poll() {
+  try {
+    await refresh();
+  } finally {
+    setTimeout(poll, 1000);
+  }
 }
 
 async function checkHelper() {
@@ -119,25 +169,27 @@ async function loadSettings() {
   $('blocklist').value = (s.blocklist || []).join('\n');
 }
 
-async function saveSettings() {
+function saveSettings() {
   const settings = {
     menu: $('menu').checked,
     cookies: $('cookies').value,
     blocklist: $('blocklist').value.split('\n').map((l) => l.trim()).filter(Boolean),
   };
-  await chrome.storage.local.set({ settings });
+  return chrome.storage.local.set({ settings });
 }
 
+// save on every keystroke: the popup can close at any moment, taking an
+// unsaved edit with it
 $('menu').onchange = saveSettings;
 $('cookies').onchange = saveSettings;
-$('blocklist').onchange = saveSettings;
-$('open').onclick = () => native({ cmd: 'open' });
+$('blocklist').addEventListener('input', saveSettings);
+$('open').onclick = async () => {
+  const res = await native({ cmd: 'open' });
+  if (res && !res.ok && res.error) notice(res.error);
+};
 $('clear').onclick = async () => { await native({ cmd: 'clear' }); refresh(); };
 
 (async () => {
   await loadSettings();
-  if (await checkHelper()) {
-    await refresh();
-    setInterval(refresh, 1000);
-  }
+  if (await checkHelper()) poll();
 })();
