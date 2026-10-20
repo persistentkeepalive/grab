@@ -186,11 +186,18 @@ def remove_cookie_file(job_id):
 
 
 def read_job(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
+    # On Windows opening fails for a moment while the worker replaces the
+    # file; without a retry the job would briefly vanish from the list, and a
+    # Pause or Cancel would say "no such job"
+    for _ in range(20):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except PermissionError:
+            time.sleep(0.02)
+        except (OSError, ValueError):
+            return None
+    return None
 
 
 def write_job(job, final=False):
