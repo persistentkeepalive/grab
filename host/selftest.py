@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Talk to an installed Grab helper the way Chrome does and print its answer.
 
-    python selftest.py <path to grab_host.bat | grab_host.py>
+    python selftest.py <path to grab_host.bat | grab_host.py | grab_host.exe>
 
 Exit code 0 when the helper answered and found yt-dlp, aria2 and ffmpeg.
 """
@@ -10,7 +10,8 @@ import struct
 import subprocess
 import sys
 
-ORIGIN = "chrome-extension://jhjfefgonnnilmhedbifpgogjdeceebj/"
+EXT_ID = "jhjfefgonnnilmhedbifpgogjdeceebj"  # fixed by the "key" in extension/manifest.json
+ORIGIN = f"chrome-extension://{EXT_ID}/"
 
 
 def main():
@@ -19,9 +20,12 @@ def main():
         return 2
     target = sys.argv[1]
     if target.endswith(".py"):
-        cmd = [sys.executable, target, ORIGIN]
-    else:
-        cmd = [target, ORIGIN]
+        return check([sys.executable, target, ORIGIN])
+    return check([target, ORIGIN])
+
+
+def check(cmd):
+    """Run the helper command line cmd, send it a ping, print what it says."""
     msg = json.dumps({"cmd": "ping"}).encode()
     try:
         p = subprocess.run(cmd, input=struct.pack("=I", len(msg)) + msg, capture_output=True, timeout=30)

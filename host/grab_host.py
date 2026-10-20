@@ -23,6 +23,8 @@ import uuid
 from pathlib import Path
 
 WINDOWS = os.name == "nt"
+# built into grab_host.exe by PyInstaller (the Windows setup) instead of run as a script
+FROZEN = getattr(sys, "frozen", False)
 HOME = Path.home()
 
 
@@ -219,7 +221,7 @@ def worker_alive(job):
     if not pid:
         return False
     if WINDOWS:
-        return windows_pid_is_python(pid)
+        return windows_pid_is_worker(pid)
     try:
         with open(f"/proc/{pid}/cmdline", "rb") as f:
             cmd = f.read().split(b"\0")
@@ -228,7 +230,7 @@ def worker_alive(job):
     return b"--worker" in cmd and any(job["id"].encode() in c for c in cmd)
 
 
-def windows_pid_is_python(pid):
+def windows_pid_is_worker(pid):
     import ctypes
     from ctypes import wintypes
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -243,7 +245,8 @@ def windows_pid_is_python(pid):
         buf = ctypes.create_unicode_buffer(1024)
         size = wintypes.DWORD(len(buf))
         if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-            return os.path.basename(buf.value).lower().startswith("python")
+            name = os.path.basename(buf.value).lower()
+            return name.startswith("python") or name == os.path.basename(sys.executable).lower()
         return True
     finally:
         k32.CloseHandle(handle)
@@ -259,7 +262,10 @@ def worker_python():
 
 
 def spawn_worker(job):
-    args = [worker_python(), os.path.abspath(__file__), "--worker", str(job_path(job["id"]))]
+    if FROZEN:  # the exe is its own worker; DETACHED_PROCESS keeps it windowless
+        args = [sys.executable, "--worker", str(job_path(job["id"]))]
+    else:
+        args = [worker_python(), os.path.abspath(__file__), "--worker", str(job_path(job["id"]))]
     common = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     if not WINDOWS:
         subprocess.Popen(args, start_new_session=True, **common)
@@ -912,7 +918,23 @@ def notify(job):
     subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def unfreeze_children():
+    """grab_host.exe: start the tools as if launched from a plain prompt.
+
+    yt-dlp.exe is also a PyInstaller program, and would otherwise pick up our
+    bundle's settings and DLL folder and fail to start."""
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    if WINDOWS:
+        import ctypes
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
+
+
 if __name__ == "__main__":
+    if FROZEN:
+        unfreeze_children()
+    if len(sys.argv) >= 2 and sys.argv[1] == "--setup":
+        import grab_setup  # the installer's last step; see grab_setup.py
+        sys.exit(grab_setup.main(sys.argv[2:], sys.modules[__name__]))
     if len(sys.argv) == 3 and sys.argv[1] == "--worker":
         sys.exit(run_worker(sys.argv[2]))
     serve()

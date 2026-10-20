@@ -15,7 +15,11 @@ the browser extension. Set up the helper first (step 2), then the extension
 
 ## 1. Get the files
 
-Use whichever of these applies:
+**Windows, with the setup program** (`Grab-Setup-<version>.exe`, from the
+GitHub repo's **Releases** page or sent to you): you can skip this and go
+straight to step 2a. The setup has everything in it.
+
+Otherwise, use whichever of these applies:
 
 - **You were sent a zip:** save it and unzip it somewhere permanent, such as
   `Documents\Grab` or `~/Apps/grab`. Not your Downloads folder, and not a
@@ -30,16 +34,31 @@ Use whichever of these applies:
 
 ## 2a. Windows
 
+**The easy way: `Grab-Setup-<version>.exe`**
+
+1. Double-click it. Windows says **"Windows protected your PC"** because the
+   program isn't signed (signing costs money every year): click
+   **More info → Run anyway**.
+2. Leave **Install missing download tools with winget** ticked and click
+   **Install**. A black window shows the tools being installed (**yt-dlp,
+   ffmpeg, aria2, deno**; ones you already have are skipped) and ends with
+   **"Helper is working."** The first time, winget may ask you to accept its
+   terms: type `Y`.
+3. On the last page, leave **Open the extension folder** ticked and click
+   **Finish**. That folder is the one to pick in step 3.
+
+It needs no administrator rights and no Python. Everything goes into your own
+user folder (`%LOCALAPPDATA%\Grab`), and it shows up in **Settings → Apps**
+like any other program.
+
+**Or, from the zip: `install.cmd`**
+
 1. Open the unzipped folder, then the `windows` folder.
 2. Double-click **`install.cmd`**.
    - If you see "Windows protected your PC", click **More info → Run anyway**.
      It's a plain text script, and you can open it in Notepad to read it first.
-   - It installs the tools Grab uses through Windows' own package manager
-     (winget): **Python, yt-dlp, aria2, ffmpeg, deno**. Tools you already
-     have are skipped. The first time, winget may ask you to accept its terms:
-     type `Y`.
-   - It needs no administrator rights. Everything goes into your own user
-     folder (`%LOCALAPPDATA%\Grab`).
+   - It installs the tools through winget like the setup does, plus
+     **Python**, which the script version runs on.
 3. Wait for **"Helper is working."** in green. The window then shows the
    folder to use in step 3.
 
@@ -188,7 +207,9 @@ similar services use DRM copy protection. Grab marks those streams
 
 Get the new version (new zip, or `git pull`), then:
 
-- **Windows:** run `windows\install.cmd` again.
+- **Windows:** run the new `Grab-Setup` (or `windows\install.cmd` again).
+  If it offers to close Grab's helper because a download is running, let it,
+  then press **Retry** on that download afterwards; it carries on from where it was.
 - **Linux:** run `./install.sh` again.
 
 Then click **↻** on Grab in `chrome://extensions` (or your browser's
@@ -206,9 +227,12 @@ Keep yt-dlp current; sites change often and old versions stop working:
 
 1. Remove Grab from your browser's extensions page (Firefox: `about:addons`).
 2. Then:
-   - **Windows:** double-click `windows\uninstall.cmd`. It lists exactly what it
-     will remove and waits for you to type `YES`. Your downloads are never
-     touched.
+   - **Windows, installed with the setup:** **Settings → Apps → Installed
+     apps → Grab → Uninstall**. Your downloads and the download list
+     (`%LOCALAPPDATA%\Grab\state`) stay.
+   - **Windows, installed with `install.cmd`:** double-click
+     `windows\uninstall.cmd`. It lists exactly what it will remove and waits
+     for you to type `YES`. Your downloads are never touched.
    - **Linux:** delete these yourself:
      - `~/.local/share/grab/`
      - `~/.local/state/grab/` (the download list)
@@ -231,7 +255,7 @@ with your package manager or `winget uninstall` if nothing else uses them.
 | No Download button on videos | Reload the tab. Check the site isn't in **Settings → Never show the button on**. Very small videos (under ~200×110) don't get the button. |
 | Button says **Failed** | Hover over it to see why. *"Unsupported URL"* on an unknown site: play the video, then use **Detected streams**. |
 | YouTube fails or only offers low quality | Update yt-dlp (see Updating) and make sure **deno** is installed. |
-| Windows: *"Windows protected your PC"* | **More info → Run anyway**, or Unblock the zip before unzipping (step 1). |
+| Windows: *"Windows protected your PC"* | **More info → Run anyway**. For the zip, you can also Unblock it before unzipping (step 1). |
 | Linux: nothing happens at all | Snap/Flatpak browser? Use the `.deb`/`.rpm` Chrome, Brave or Firefox. |
 | Firefox: no button, or no **Allow** prompt | Check `about:addons` → Grab → **Permissions** → access to all websites, then reload the tab. |
 

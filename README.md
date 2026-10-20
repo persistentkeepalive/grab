@@ -78,6 +78,23 @@ extension, click its reload button in `chrome://extensions`.
 
 ## Install on Windows
 
+**Setup program:** `Grab-Setup-<version>.exe` installs the helper as a
+compiled `grab_host.exe` (PyInstaller, so no Python needed) into
+`%LOCALAPPDATA%\Grab\helper\`, the extension into `...\Grab\extension`,
+writes the same HKCU registrations, then runs `grab_host.exe --setup`
+(`host/grab_setup.py`): manifests, winget for missing tools, self-test.
+Uninstalls from Settings → Apps.
+
+It's built by `.github/workflows/windows.yml` on GitHub's Windows machines,
+which also installs it, runs real downloads through it
+(`tests/e2e_helper.py`: cookies, pause/resume, cancel, yt-dlp), re-installs
+and uninstalls it. Every push that touches the code runs it; the `.exe` is
+under the run's **Artifacts**. To publish a release, bump `version` in
+`extension/manifest.json`, then push a matching tag:
+`git tag v0.3.1 && git push origin v0.3.1`.
+
+**Script install:**
+
 1. Get the folder onto the PC: `git clone` it, or **Code → Download ZIP** on
    GitHub and unzip it.
 2. Double-click `windows\install.cmd`. It installs Python, yt-dlp, aria2,
