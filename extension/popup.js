@@ -102,7 +102,7 @@ async function checkHelper() {
     s.className = 'status bad';
     s.textContent = res.platform === 'windows'
       ? `Missing: ${missing.join(', ')} — run windows\\install.cmd again, then restart Chrome`
-      : `Missing: ${missing.join(', ')} — sudo pacman -S ${missing.join(' ')}`;
+      : `Missing: ${missing.join(', ')} — see INSTALL.md, then run ./install.sh again`;
   } else {
     s.className = 'status';
     s.textContent = `Saving to ${res.outDir}`;

@@ -57,9 +57,11 @@ if WINDOWS:
 else:
     STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "grab"
     DOWNLOADS = HOME / "Downloads"
-    # Chrome may start us with a minimal PATH
-    EXTRA_PATH = [str(HOME / ".local/bin"), "/usr/local/bin", "/usr/bin"]
-    INSTALL_HINT = {"yt-dlp": "sudo pacman -S yt-dlp", "aria2c": "sudo pacman -S aria2"}
+    # Chrome may start us with a minimal PATH; ~/.local/bin and ~/.deno/bin
+    # are where the official yt-dlp and deno installers put them
+    EXTRA_PATH = [str(HOME / ".local/bin"), str(HOME / ".deno/bin"), "/usr/local/bin", "/usr/bin"]
+    INSTALL_HINT = {"yt-dlp": "see INSTALL.md, then run ./install.sh again",
+                    "aria2c": "see INSTALL.md, then run ./install.sh again"}
 
 JOBS_DIR = STATE_DIR / "jobs"
 OUT_DIR = Path(os.environ.get("GRAB_OUT_DIR", DOWNLOADS / "Grabbed"))

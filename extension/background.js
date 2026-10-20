@@ -26,7 +26,7 @@ async function native(msg) {
   } catch (e) {
     const text = String(e && e.message || e);
     if (/not found/i.test(text)) {
-      return { ok: false, error: 'Grab helper is not installed — run install.sh', missingHost: true };
+      return { ok: false, error: 'Grab helper is not installed — see INSTALL.md (step 2)', missingHost: true };
     }
     return { ok: false, error: text };
   }

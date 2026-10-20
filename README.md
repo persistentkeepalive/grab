@@ -2,6 +2,9 @@
 
 A personal IDM-style downloader for Chrome on Linux and Windows.
 
+**Installing it? See [INSTALL.md](INSTALL.md)** for step-by-step setup on
+Windows and Linux. The rest of this file covers how it works.
+
 - **Hover a video** → a **Download** button appears in its top-right corner →
   pick Best / 1080p / 720p / 480p / Audio (MP3).
 - **Right-click an image** → **Save full-size image** (uses the largest
