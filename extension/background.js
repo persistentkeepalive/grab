@@ -1,12 +1,19 @@
 // Grab — background service worker.
 // Talks to the local helper (native host "local.grab") for videos and fast
-// link downloads; saves images itself through chrome.downloads.
+// link downloads; saves images itself through the downloads API.
+
+// Firefox names the API `browser`; Chromium browsers name it `chrome`
+// (checked for .runtime: a page element with id="browser" also shows up as window.browser)
+const ext = globalThis.browser && globalThis.browser.runtime ? globalThis.browser : globalThis.chrome;
+const IS_FIREFOX = ext.runtime.getURL('').startsWith('moz-extension:');
 
 const HOST = 'local.grab';
 
 const DEFAULT_SETTINGS = {
   menu: true,        // show the quality menu; false = always download best
-  cookies: '',       // '' | 'chrome' | 'chromium' | 'brave' | 'firefox'
+  // '' = off; 'this' = this browser hands its own cookies to the helper;
+  // a browser name = yt-dlp reads that browser's cookie file from disk
+  cookies: '',
   // sign-in and mail pages; add your own (bank, work tools) in the popup
   blocklist: [
     'accounts.google.com',
@@ -16,17 +23,37 @@ const DEFAULT_SETTINGS = {
   ],
 };
 
+// Chromium-family browsers whose cookie file can't be read on Windows (locked
+// while running, and encrypted so only the browser itself can read it)
+const LOCKED_ON_WINDOWS = ['chrome', 'chromium', 'brave', 'edge', 'opera', 'vivaldi'];
+
+let onWindows;
+async function isWindows() {
+  if (onWindows === undefined) {
+    try { onWindows = (await ext.runtime.getPlatformInfo()).os === 'win'; } catch { onWindows = false; }
+  }
+  return onWindows;
+}
+
 async function getSettings() {
-  const { settings } = await chrome.storage.local.get('settings');
-  return { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  const { settings } = await ext.storage.local.get('settings');
+  const s = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  // a choice that can only fail here (saved before 'this' existed): switch it
+  if (LOCKED_ON_WINDOWS.includes(s.cookies) && await isWindows()) {
+    s.cookies = 'this';
+    await ext.storage.local.set({ settings: s });
+  }
+  return s;
 }
 
 async function native(msg) {
   try {
-    return await chrome.runtime.sendNativeMessage(HOST, msg);
+    return await ext.runtime.sendNativeMessage(HOST, msg);
   } catch (e) {
     const text = String(e && e.message || e);
-    if (/not found/i.test(text)) {
+    // Chromium: "Specified native messaging host not found."
+    // Firefox: "No such native application local.grab"
+    if (/not found|no such native application/i.test(text)) {
       return { ok: false, error: 'Grab helper is not installed — see INSTALL.md (step 2)', missingHost: true };
     }
     return { ok: false, error: text };
@@ -34,20 +61,82 @@ async function native(msg) {
 }
 
 function notify(title, message) {
-  chrome.notifications.create({ type: 'basic', iconUrl: 'icons/icon-128.png', title, message: message || '' });
+  ext.notifications.create({ type: 'basic', iconUrl: 'icons/icon-128.png', title, message: message || '' });
 }
 
 function flashBadge(text, color) {
-  chrome.action.setBadgeBackgroundColor({ color });
-  chrome.action.setBadgeText({ text });
-  setTimeout(() => chrome.action.setBadgeText({ text: '' }), 2500);
+  ext.action.setBadgeBackgroundColor({ color });
+  ext.action.setBadgeText({ text });
+  setTimeout(() => ext.action.setBadgeText({ text: '' }), 2500);
 }
 
-async function startVideo({ url, page, title, quality, stream }) {
+// ---------- this browser's login ----------
+//
+// yt-dlp's --cookies-from-browser reads a browser's cookie file from disk,
+// which fails on Windows for Chrome, Edge, Brave and the rest: the file is
+// locked while the browser runs and its contents are encrypted so only the
+// browser can read them. The browser itself hands its cookies to an
+// extension in plain form, so for 'this' the extension collects the ones the
+// download needs and gives them to the helper (local only).
+
+const MAX_COOKIES = 500;
+
+// "www.bbc.co.uk" -> "bbc.co.uk", "m.youtube.com" -> "youtube.com". A rough
+// guess at the site; it only decides which cookies are sent to the helper.
+function siteDomain(host) {
+  const parts = host.split('.');
+  if (parts.length <= 2 || /^[\d.]+$/.test(host)) return host;
+  const n = parts.length;
+  const short = parts[n - 1].length === 2 && parts[n - 2].length <= 3;
+  return parts.slice(short ? -3 : -2).join('.');
+}
+
+// the cookie store a tab uses: a private window or a Firefox container has its own
+async function storeFor(tabId) {
+  if (tabId == null || tabId < 0) return undefined;
+  try {
+    const stores = await ext.cookies.getAllCookieStores();
+    const s = stores.find((st) => (st.tabIds || []).includes(tabId));
+    return s ? s.id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function cookiesFor(urls, tabId) {
+  const query = {};
+  const storeId = await storeFor(tabId);
+  if (storeId) query.storeId = storeId;
+  // Firefox with first-party isolation on refuses queries without this
+  if (IS_FIREFOX) query.firstPartyDomain = null;
+  const found = new Map();
+  for (const href of urls) {
+    let host;
+    try { host = new URL(href).hostname; } catch { continue; }
+    for (const q of [{ url: href }, { domain: siteDomain(host) }]) {
+      let list = [];
+      try { list = await ext.cookies.getAll({ ...query, ...q }); } catch { /* skip */ }
+      for (const c of list) found.set(`${c.domain}\t${c.path}\t${c.name}`, c);
+    }
+  }
+  return [...found.values()].slice(0, MAX_COOKIES).map((c) => ({
+    domain: c.domain, hostOnly: !!c.hostOnly, path: c.path, secure: !!c.secure,
+    expires: c.session ? 0 : Math.floor(c.expirationDate || 0), name: c.name, value: c.value,
+  }));
+}
+
+// what to add to a 'start' request for the login setting
+async function loginFields(settings, urls, tabId) {
+  if (settings.cookies !== 'this') return { cookies: settings.cookies };
+  return { cookies: 'this', cookieJar: await cookiesFor(urls.filter(Boolean), tabId) };
+}
+
+async function startVideo({ url, page, title, quality, stream }, tabId) {
   const settings = await getSettings();
   const res = await native({
     cmd: 'start', kind: 'video', url, page, title,
-    quality: quality || 'best', cookies: settings.cookies,
+    quality: quality || 'best',
+    ...(await loginFields(settings, [url, page], tabId)),
     // a sniffed playlist/file has no useful title of its own; name it after the page
     stream: !!stream,
   });
@@ -55,8 +144,11 @@ async function startVideo({ url, page, title, quality, stream }) {
   return res;
 }
 
-async function startFile({ url, page }) {
-  const res = await native({ cmd: 'start', kind: 'file', url, page });
+async function startFile({ url, page }, tabId) {
+  const settings = await getSettings();
+  // aria2 can only use cookies handed over in a file, not a browser's own
+  const login = settings.cookies === 'this' ? await loginFields(settings, [url, page], tabId) : {};
+  const res = await native({ cmd: 'start', kind: 'file', url, page, ...login });
   if (res && res.ok) flashBadge('↓', '#2563eb');
   return res;
 }
@@ -141,9 +233,9 @@ function imageFilename(url, type) {
     base = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'image');
   } catch { /* keep default */ }
   base = base.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^[.\s]+/, '').slice(0, 120) || 'image';
-  const ext = EXT_FOR_TYPE[type];
-  if (ext && !new RegExp(`\\.(${ext}|jpeg)$`, 'i').test(base)) {
-    base = base.replace(/\.(jpe?g|png|webp|gif|avif|image)$/i, '') + '.' + ext;
+  const suffix = EXT_FOR_TYPE[type];
+  if (suffix && !new RegExp(`\\.(${suffix}|jpeg)$`, 'i').test(base)) {
+    base = base.replace(/\.(jpe?g|png|webp|gif|avif|image)$/i, '') + '.' + suffix;
   }
   return `Grabbed/${base}`;
 }
@@ -168,11 +260,11 @@ async function saveImage(srcUrl, hintUrl) {
     if (type) { chosen = c; break; }
   }
   const name = chosen.startsWith('data:') ? 'Grabbed/image' : imageFilename(chosen, type);
-  const ext = (name.match(/\.\w+$/) || [''])[0];
+  const suffix = (name.match(/\.\w+$/) || [''])[0];
   // Chrome refuses some names (e.g. Windows-reserved "CON.jpg"); then use a plain one
-  for (const filename of [name, `Grabbed/image-${Date.now()}${ext}`]) {
+  for (const filename of [name, `Grabbed/image-${Date.now()}${suffix}`]) {
     try {
-      await chrome.downloads.download({ url: chosen, filename, conflictAction: 'uniquify', saveAs: false });
+      await ext.downloads.download({ url: chosen, filename, conflictAction: 'uniquify', saveAs: false });
       flashBadge('✓', '#16a34a');
       return;
     } catch (e) {
@@ -187,20 +279,20 @@ async function saveImage(srcUrl, hintUrl) {
 
 // ---------- context menus ----------
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: 'grab-image', title: 'Save full-size image', contexts: ['image'] });
-    chrome.contextMenus.create({ id: 'grab-video', title: 'Download this video', contexts: ['video'] });
-    chrome.contextMenus.create({ id: 'grab-link-video', title: 'Download video from this link', contexts: ['link'] });
-    chrome.contextMenus.create({ id: 'grab-link-file', title: 'Download link (fast, 16 connections)', contexts: ['link'] });
-    chrome.contextMenus.create({ id: 'grab-page', title: 'Download video on this page', contexts: ['page'] });
+ext.runtime.onInstalled.addListener(() => {
+  ext.contextMenus.removeAll(() => {
+    ext.contextMenus.create({ id: 'grab-image', title: 'Save full-size image', contexts: ['image'] });
+    ext.contextMenus.create({ id: 'grab-video', title: 'Download this video', contexts: ['video'] });
+    ext.contextMenus.create({ id: 'grab-link-video', title: 'Download video from this link', contexts: ['link'] });
+    ext.contextMenus.create({ id: 'grab-link-file', title: 'Download link (fast, 16 connections)', contexts: ['link'] });
+    ext.contextMenus.create({ id: 'grab-page', title: 'Download video on this page', contexts: ['page'] });
   });
 });
 
 // Ask the content script in the clicked frame what was under the pointer.
 async function contextInfo(tab, frameId) {
   try {
-    return await chrome.tabs.sendMessage(tab.id, { cmd: 'context' }, { frameId });
+    return await ext.tabs.sendMessage(tab.id, { cmd: 'context' }, { frameId });
   } catch {
     return null; // no content script there (chrome:// page, blocked site, not reloaded since install)
   }
@@ -210,7 +302,7 @@ function reportStart(res) {
   if (!res || !res.ok) notify('Grab couldn\'t start', (res && res.error) || 'Unknown error');
 }
 
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+ext.contextMenus.onClicked.addListener(async (info, tab) => {
   const page = info.frameUrl || info.pageUrl;
   switch (info.menuItemId) {
     case 'grab-image': {
@@ -225,35 +317,40 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         const s = (await streamsForMenu(tab.id)).find((x) => !x.drm);
         if (s) v = { url: s.url, page: v.page, stream: true };
       }
-      reportStart(await startVideo({ ...v, title: tab.title }));
+      reportStart(await startVideo({ ...v, title: tab.title }, tab.id));
       break;
     }
     case 'grab-link-video':
-      reportStart(await startVideo({ url: info.linkUrl, page }));
+      reportStart(await startVideo({ url: info.linkUrl, page }, tab.id));
       break;
     case 'grab-link-file':
-      reportStart(await startFile({ url: info.linkUrl, page }));
+      reportStart(await startFile({ url: info.linkUrl, page }, tab.id));
       break;
     case 'grab-page':
-      reportStart(await startVideo({ url: tab.url, page: tab.url, title: tab.title }));
+      reportStart(await startVideo({ url: tab.url, page: tab.url, title: tab.title }, tab.id));
       break;
   }
 });
 
 // ---------- messages from content script and popup ----------
 
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     switch (msg && msg.cmd) {
       case 'grabVideo':
-        return startVideo(msg);
+        return startVideo(msg, sender.tab && sender.tab.id);
       case 'streams':
         return sender.tab ? streamsForMenu(sender.tab.id) : [];
       case 'settings':
-        return getSettings();
+        return { ...(await getSettings()), windows: await isWindows() };
       case 'native': // popup passthrough: ping / list / cancel / clear / open
         if (!['ping', 'list', 'cancel', 'pause', 'resume', 'clear', 'open'].includes(msg.msg && msg.msg.cmd)) {
           return { ok: false, error: 'not allowed' };
+        }
+        if (msg.msg.cmd === 'resume') {
+          // Resume/Retry use the login setting as it is now, with fresh cookies
+          const { id, url, page } = msg.msg;
+          return native({ cmd: 'resume', id, ...(await loginFields(await getSettings(), [url, page])) });
         }
         return native(msg.msg);
       default:
@@ -281,12 +378,12 @@ const storeKey = (tabId) => `streams:${tabId}`;
 
 async function getStreams(tabId) {
   const key = storeKey(tabId);
-  const got = await chrome.storage.session.get(key);
+  const got = await ext.storage.session.get(key);
   return got[key] || [];
 }
 
 async function setStreams(tabId, list) {
-  await chrome.storage.session.set({ [storeKey(tabId)]: list });
+  await ext.storage.session.set({ [storeKey(tabId)]: list });
 }
 
 // storage.session writes are async; serialise per tab so concurrent
@@ -437,7 +534,7 @@ async function onHeaders(details) {
   if (!isPlaylist && !isDirect) return;
 
   let tab;
-  try { tab = await chrome.tabs.get(details.tabId); } catch { return; }
+  try { tab = await ext.tabs.get(details.tabId); } catch { return; }
   const settings = await getSettings();
   if (hostBlocked(tab.url, settings.blocklist)) return;
 
@@ -458,23 +555,23 @@ async function onHeaders(details) {
   await record(details.tabId, entry);
 }
 
-chrome.webRequest.onHeadersReceived.addListener(
+ext.webRequest.onHeadersReceived.addListener(
   (d) => { onHeaders(d).catch(() => {}); },
   { urls: ['http://*/*', 'https://*/*'], types: ['xmlhttprequest', 'media', 'other'] },
   ['responseHeaders'],
 );
 
 // forget a tab's streams when it closes or loads a new page
-chrome.tabs.onRemoved.addListener((tabId) => {
-  withTab(tabId, () => chrome.storage.session.remove(storeKey(tabId)))
+ext.tabs.onRemoved.addListener((tabId) => {
+  withTab(tabId, () => ext.storage.session.remove(storeKey(tabId)))
     .catch(() => {})
     .finally(() => tabLocks.delete(tabId));
 });
 // a new URL starting to load: the old page's streams are stale (single-page
 // sites may also land here when they switch video, which is what we want)
-chrome.tabs.onUpdated.addListener((tabId, change) => {
+ext.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status === 'loading' && change.url) {
-    withTab(tabId, () => chrome.storage.session.remove(storeKey(tabId)));
+    withTab(tabId, () => ext.storage.session.remove(storeKey(tabId)));
   }
 });
 

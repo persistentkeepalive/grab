@@ -1,41 +1,53 @@
 #!/usr/bin/env bash
 # Install the Grab helper on Linux for the current user (no sudo).
 #
-#   ./install.sh            Google Chrome
-#   ./install.sh --brave    Brave      (also --chromium, --edge, --all)
+#   ./install.sh            every browser found (always includes Chrome)
+#   ./install.sh --brave    also Brave even if not found (--chrome, --chromium,
+#                           --edge, --opera, --vivaldi, --firefox, --all)
 #
 # Copies host/ to ~/.local/share/grab/ and registers the helper with the
-# browser as native messaging host "local.grab", allowed for the Grab
+# browsers as native messaging host "local.grab", allowed for the Grab
 # extension only. Re-running is safe and updates the helper; a changed
 # registration file is backed up before it is replaced. See INSTALL.md.
 set -euo pipefail
 
 HOST_NAME=local.grab
 EXT_ID=jhjfefgonnnilmhedbifpgogjdeceebj   # fixed by the "key" in extension/manifest.json
+GECKO_ID=grab@local.grab                  # Firefox: browser_specific_settings in the same file
 SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DEST_DIR="$HOME/.local/share/grab"
 HOST_PATH="$DEST_DIR/grab_host.py"
 
+# where each browser looks for helpers; the profile folder above it shows
+# whether the browser has been used by this user
 declare -A BROWSER_DIRS=(
   [chrome]="$HOME/.config/google-chrome/NativeMessagingHosts"
   [brave]="$HOME/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts"
   [chromium]="$HOME/.config/chromium/NativeMessagingHosts"
   [edge]="$HOME/.config/microsoft-edge/NativeMessagingHosts"
+  [opera]="$HOME/.config/opera/NativeMessagingHosts"
+  [vivaldi]="$HOME/.config/vivaldi/NativeMessagingHosts"
+  [firefox]="$HOME/.mozilla/native-messaging-hosts"
+  [firefox-snap]="$HOME/snap/firefox/common/.mozilla/native-messaging-hosts"
+  [librewolf]="$HOME/.librewolf/native-messaging-hosts"
 )
+ALL_BROWSERS=(chrome brave chromium edge opera vivaldi firefox firefox-snap librewolf)
+is_gecko() { [[ $1 == firefox* || $1 == librewolf ]]; }
 
-browsers=()
+browsers=(chrome)
 for arg in "$@"; do
   case "$arg" in
-    --chrome) browsers+=(chrome) ;;
-    --brave) browsers+=(brave) ;;
-    --chromium) browsers+=(chromium) ;;
-    --edge) browsers+=(edge) ;;
-    --all) browsers=(chrome brave chromium edge) ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    --chrome|--brave|--chromium|--edge|--opera|--vivaldi|--firefox|--librewolf) browsers+=("${arg#--}") ;;
+    --all) browsers=("${ALL_BROWSERS[@]}") ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
-[[ ${#browsers[@]} -eq 0 ]] && browsers=(chrome)
+for b in "${ALL_BROWSERS[@]}"; do
+  if [[ -d "$(dirname "${BROWSER_DIRS[$b]}")" ]]; then browsers+=("$b"); fi
+done
+# drop duplicates, keep order
+mapfile -t browsers < <(printf '%s\n' "${browsers[@]}" | awk '!seen[$0]++')
 
 if [[ $EUID -eq 0 ]]; then
   echo "Run this as your normal user, not with sudo." >&2
@@ -52,7 +64,7 @@ if [[ " ${browsers[*]} " == *" chromium "* ]] && [[ "$(command -v chromium || tr
   echo "Warning: your Chromium is a Snap; Snap browsers can't run helpers like this one."
   echo "         Use Google Chrome or Brave installed from their .deb/.rpm instead."
 fi
-if command -v flatpak >/dev/null && flatpak list --app 2>/dev/null | grep -qE 'com\.google\.Chrome|com\.brave\.Browser|org\.chromium\.Chromium|com\.microsoft\.Edge'; then
+if command -v flatpak >/dev/null && flatpak list --app 2>/dev/null | grep -qE 'com\.google\.Chrome|com\.brave\.Browser|org\.chromium\.Chromium|com\.microsoft\.Edge|org\.mozilla\.firefox|com\.opera\.Opera|com\.vivaldi\.Vivaldi'; then
   echo "Note: a Flatpak browser is installed. Flatpak browsers can't run the helper;"
   echo "      use the browser's normal .deb/.rpm/package version with Grab."
 fi
@@ -61,8 +73,9 @@ mkdir -p "$DEST_DIR"
 install -m 755 "$SRC_DIR/host/grab_host.py" "$HOST_PATH"
 install -m 644 "$SRC_DIR/host/selftest.py" "$DEST_DIR/selftest.py"
 echo "helper    -> $HOST_PATH"
+python3 "$SRC_DIR/firefox/make_firefox.py" "$SRC_DIR/extension" "$DEST_DIR/extension-firefox"
 
-manifest=$(cat <<EOF
+chromium_manifest=$(cat <<EOF
 {
   "name": "$HOST_NAME",
   "description": "Grab download helper",
@@ -72,8 +85,20 @@ manifest=$(cat <<EOF
 }
 EOF
 )
+# Firefox's format names the add-on instead of a chrome-extension:// origin
+gecko_manifest=$(cat <<EOF
+{
+  "name": "$HOST_NAME",
+  "description": "Grab download helper",
+  "path": "$HOST_PATH",
+  "type": "stdio",
+  "allowed_extensions": ["$GECKO_ID"]
+}
+EOF
+)
 
 for b in "${browsers[@]}"; do
+  if is_gecko "$b"; then manifest=$gecko_manifest; else manifest=$chromium_manifest; fi
   dir=${BROWSER_DIRS[$b]}
   file="$dir/$HOST_NAME.json"
   mkdir -p "$dir"
@@ -130,8 +155,10 @@ python3 "$DEST_DIR/selftest.py" "$HOST_PATH" || true
 
 cat <<EOF
 
-Next: open chrome://extensions, turn on Developer mode, click "Load unpacked"
+Next, in Chrome, Edge, Brave, Opera or Vivaldi: open the extensions page
+(chrome://extensions, ...), turn on Developer mode, click "Load unpacked"
 and pick:  $SRC_DIR/extension
-Keep that folder where it is; Chrome loads the extension from there.
+Keep that folder where it is; the browser loads the extension from there.
 The extension ID should read $EXT_ID. Reload any tabs that were already open.
+Firefox: load $DEST_DIR/extension-firefox (see "Firefox" in INSTALL.md).
 EOF

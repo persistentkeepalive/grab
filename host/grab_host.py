@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -64,6 +65,7 @@ else:
                     "aria2c": "see INSTALL.md, then run ./install.sh again"}
 
 JOBS_DIR = STATE_DIR / "jobs"
+COOKIES_DIR = STATE_DIR / "cookies"
 OUT_DIR = Path(os.environ.get("GRAB_OUT_DIR", DOWNLOADS / "Grabbed"))
 LOG = STATE_DIR / "host.log"
 
@@ -73,7 +75,11 @@ QUALITY_SORT = {
     "720": "res:720,ext:mp4:m4a",
     "480": "res:480,ext:mp4:m4a",
 }
-COOKIE_BROWSERS = {"chrome", "chromium", "brave", "firefox"}
+# browsers whose cookie file yt-dlp can read (--cookies-from-browser)
+COOKIE_BROWSERS = {"chrome", "chromium", "brave", "edge", "opera", "vivaldi", "firefox"}
+# "this": the extension sends the browser's cookies itself (see write_cookie_file)
+THIS_BROWSER = "this"
+MAX_COOKIES = 500
 FINISHED = {"done", "error", "cancelled"}
 ACTIVE = {"queued", "running"}
 MAX_LISTED = 30
@@ -83,8 +89,24 @@ MAX_LISTED = 30
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def windows_saved_path():
+    """PATH as saved now in the registry: a browser started before winget
+    installed ffmpeg still passes us the old one."""
+    import winreg
+    parts = []
+    for root, key in ((winreg.HKEY_CURRENT_USER, r"Environment"),
+                      (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")):
+        try:
+            with winreg.OpenKey(root, key) as k:
+                parts.append(os.path.expandvars(winreg.QueryValueEx(k, "Path")[0]))
+        except OSError:
+            pass
+    return parts
+
+
 def search_path():
-    return os.pathsep.join([os.environ.get("PATH", "")] + EXTRA_PATH)
+    saved = windows_saved_path() if WINDOWS else []
+    return os.pathsep.join([os.environ.get("PATH", "")] + EXTRA_PATH + saved)
 
 
 def which(name):
@@ -111,6 +133,54 @@ def job_path(job_id):
 def control_path(job_id):
     """Windows only: pause/cancel requests are left here for the worker."""
     return JOBS_DIR / f"{job_id}.ctl"
+
+
+def cookie_path(job_id):
+    return COOKIES_DIR / f"{job_path(job_id).stem}.txt"
+
+
+def cookie_field(v):
+    return isinstance(v, str) and len(v) < 8192 and not any(c in v for c in "\t\r\n\0")
+
+
+def write_cookie_file(job_id, jar):
+    """Save the cookies the extension sent, in the Netscape cookies.txt format
+    that yt-dlp (--cookies) and aria2 (--load-cookies) read. Readable by this
+    user only; removed when the job finishes or is cleared."""
+    lines = ["# Netscape HTTP Cookie File", "# written by Grab for one download; deleted afterwards"]
+    for c in jar[:MAX_COOKIES] if isinstance(jar, list) else []:
+        if not isinstance(c, dict):
+            continue
+        domain, path, name, value = c.get("domain"), c.get("path") or "/", c.get("name"), c.get("value")
+        if not (isinstance(domain, str) and re.fullmatch(r"\.?[A-Za-z0-9.-]+", domain)):
+            continue
+        if not all(cookie_field(v) for v in (path, name, value)) or not name:
+            continue
+        # host-only cookies are written without the leading dot, domain cookies
+        # with it; the parsers check the two agree
+        host_only = bool(c.get("hostOnly"))
+        domain = domain.lstrip(".") if host_only else "." + domain.lstrip(".")
+        try:
+            expires = max(int(c.get("expires") or 0), 0)
+        except (TypeError, ValueError):
+            expires = 0
+        lines.append("\t".join([domain, "FALSE" if host_only else "TRUE", path,
+                                "TRUE" if c.get("secure") else "FALSE", str(expires), name, value]))
+    COOKIES_DIR.mkdir(parents=True, exist_ok=True)
+    if not WINDOWS:
+        os.chmod(COOKIES_DIR, 0o700)
+    path = cookie_path(job_id)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    return len(lines) - 2
+
+
+def remove_cookie_file(job_id):
+    try:
+        cookie_path(job_id).unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
 
 
 def read_job(path):
@@ -250,6 +320,16 @@ def cmd_ping(_msg):
     }
 
 
+def login_setting(kind, msg):
+    """The request's "Use my browser login" choice, or None if it's not one we know."""
+    cookies = msg.get("cookies") or ""
+    if cookies and cookies not in COOKIE_BROWSERS and cookies != THIS_BROWSER:
+        return None
+    if kind == "file" and cookies != THIS_BROWSER:
+        return ""  # aria2 can't read a browser's cookie file
+    return cookies
+
+
 def cmd_start(msg):
     kind = msg.get("kind")
     url = msg.get("url")
@@ -261,8 +341,8 @@ def cmd_start(msg):
     quality = msg.get("quality", "best")
     if quality not in QUALITY_SORT and quality != "audio":
         return {"ok": False, "error": "unknown quality"}
-    cookies = msg.get("cookies") or ""
-    if cookies and cookies not in COOKIE_BROWSERS:
+    cookies = login_setting(kind, msg)
+    if cookies is None:
         return {"ok": False, "error": "unknown cookie browser"}
 
     tool = "yt-dlp" if kind == "video" else "aria2c"
@@ -289,6 +369,8 @@ def cmd_start(msg):
         "queued_at": time.time(),
         "ended": None,
     }
+    if cookies == THIS_BROWSER:
+        write_cookie_file(job["id"], msg.get("cookieJar"))
     write_job(job, final=True)
     spawn_worker(job)
     return {"ok": True, "id": job["id"]}
@@ -359,6 +441,17 @@ def cmd_resume(msg):
         return {"ok": True}
     if job.get("status") == "done":
         return {"ok": False, "error": "already finished"}
+    # the extension sends the login setting as it is now, so changing it in
+    # Settings and pressing Retry uses the new choice
+    if "cookies" in msg:
+        cookies = login_setting(job["kind"], msg)
+        if cookies is None:
+            return {"ok": False, "error": "unknown cookie browser"}
+        job["cookies"] = cookies
+        if cookies == THIS_BROWSER:
+            write_cookie_file(job["id"], msg.get("cookieJar"))
+        else:
+            remove_cookie_file(job["id"])
     job.update(status="queued", error=None, speed="", eta="", pid=None, ended=None, queued_at=time.time())
     write_job(job, final=True)
     spawn_worker(job)
@@ -373,6 +466,7 @@ def cmd_clear(_msg):
             job = read_job(p)
             if job and job.get("status") in FINISHED:
                 p.unlink(missing_ok=True)
+                remove_cookie_file(job["id"])
                 n += 1
     return {"ok": True, "cleared": n}
 
@@ -444,7 +538,7 @@ def read_message():
     if len(raw) < 4:
         return None
     (length,) = struct.unpack("=I", raw)
-    if length > 1024 * 1024:
+    if length > 8 * 1024 * 1024:  # room for a cookie list
         raise ValueError("message too large")
     return json.loads(sys.stdin.buffer.read(length))
 
@@ -496,6 +590,56 @@ def output_template(job):
     return name.replace("%", "%%") + f" [{job['id'][:6]}].%(ext)s"
 
 
+IPV6_CHECK = STATE_DIR / "ipv6.json"
+IPV6_CHECK_TTL = 600  # the answer belongs to the network, which can change (laptops)
+
+
+def can_connect(family, host, port, timeout=3):
+    try:
+        addrs = socket.getaddrinfo(host, port, family, socket.SOCK_STREAM)
+    except OSError:
+        return None  # no address of this kind
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(addrs[0][4])
+            return True
+    except OSError:
+        return False
+
+
+def ipv6_broken(url):
+    """True when IPv6 doesn't answer here but IPv4 does.
+
+    Some networks hand out IPv6 without a working route. Browsers and curl
+    quietly fall back to IPv4; yt-dlp tries IPv6 and hangs on "Downloading
+    webpage", aria2 stalls the same way. Checked against the download's own
+    site, and remembered for a while so most downloads don't wait for it.
+    """
+    try:
+        seen = json.loads(IPV6_CHECK.read_text(encoding="utf-8"))
+        if time.time() - seen["checked"] < IPV6_CHECK_TTL:
+            return seen["broken"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    m = re.match(r"https?://(\[[^\]]+\]|[^/:?#]+)(?::(\d+))?", url)
+    if not m or m.group(1).startswith("["):
+        return False
+    host = m.group(1)
+    port = int(m.group(2) or (443 if url.startswith("https") else 80))
+    v6 = can_connect(socket.AF_INET6, host, port)
+    if v6 is None:
+        return False  # the site has no IPv6 address: nothing learned about the network
+    broken = not v6 and bool(can_connect(socket.AF_INET, host, port))
+    if v6 or broken:  # a clear answer either way (a site that's just down isn't one)
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            IPV6_CHECK.write_text(json.dumps({"broken": broken, "checked": time.time()}), encoding="utf-8")
+        except OSError:
+            pass
+    return broken
+
+
 def ytdlp_cmd(job):
     # -N: parallel fragments for HLS/DASH sites (X, Reddit, Vimeo…). YouTube's
     # plain https formats ignore it; there one connection measured fastest
@@ -516,7 +660,10 @@ def ytdlp_cmd(job):
         cmd += ["-f", "ba/b", "-x", "--audio-format", "mp3"]
     else:
         cmd += ["-S", QUALITY_SORT[job["quality"]], "--merge-output-format", "mp4/mkv"]
-    if job.get("cookies"):
+    if job.get("cookies") == THIS_BROWSER:
+        if cookie_path(job["id"]).exists():
+            cmd += ["--cookies", str(cookie_path(job["id"]))]
+    elif job.get("cookies"):
         cmd += ["--cookies-from-browser", job["cookies"]]
     if job.get("page") and job["page"] != job["url"]:
         cmd += ["--referer", job["page"]]
@@ -534,6 +681,8 @@ def aria2_cmd(job):
            "--auto-save-interval=5",
            "--show-console-readout=false", "--summary-interval=1",
            "--console-log-level=notice", "--download-result=hide"]
+    if job.get("cookies") == THIS_BROWSER and cookie_path(job["id"]).exists():
+        cmd += ["--load-cookies", str(cookie_path(job["id"]))]
     if job.get("page"):
         cmd += ["--referer", job["page"]]
     return cmd + [job["url"]]
@@ -595,6 +744,21 @@ def install_stop_handlers(job, stop):
     signal.signal(signal.SIGUSR1, on_pause)
 
 
+COOKIE_FAILURE = re.compile(r"cookie database|decrypt|app.?bound|cookies from browser|could not find .* cookies", re.I)
+
+
+def cookie_error_hint(job, errs):
+    """yt-dlp couldn't read a browser's cookie file: say what to pick instead."""
+    browser = job.get("cookies")
+    if browser not in COOKIE_BROWSERS or not any(COOKIE_FAILURE.search(l) for l in errs):
+        return None
+    if WINDOWS and browser != "firefox":
+        why = f"{browser.capitalize()} locks and encrypts its saved logins on Windows, so they can't be read from disk."
+    else:
+        why = f"Couldn't read {browser.capitalize()}'s saved logins (is it installed and signed in to this site?)."
+    return why + ' In Grab\'s settings, set "Use my browser login" to "This browser", then press Retry.'
+
+
 def run_worker(path):
     path = Path(path)
     job = read_job(path)
@@ -615,6 +779,13 @@ def run_worker(path):
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     cmd = ytdlp_cmd(job) if job["kind"] == "video" else aria2_cmd(job)
+    if ipv6_broken(job["url"]):
+        log(f"job {job['id']}: IPv6 doesn't answer for this site, using IPv4")
+        # yt-dlp's command ends "-- URL", aria2's ends "URL": options go before those
+        if job["kind"] == "video":
+            cmd[-2:-2] = ["--force-ipv4"]
+        else:
+            cmd[-1:-1] = ["--disable-ipv6=true"]
     tail = []
     last_write = 0.0
     try:
@@ -692,8 +863,12 @@ def run_worker(path):
     else:
         job["status"] = "error"
         errs = [l for l in tail if "ERROR" in l or "error" in l.lower()]
-        job["error"] = (errs[-1] if errs else (tail[-1] if tail else f"exit code {rc}"))[:400]
+        job["error"] = cookie_error_hint(job, errs) or \
+            (errs[-1] if errs else (tail[-1] if tail else f"exit code {rc}"))[:400]
         log(f"job {job['id']} failed rc={rc}: " + " | ".join(tail[-5:]))
+    if job["status"] == "done":
+        # a paused or failed job keeps them, so Resume/Retry is still logged in
+        remove_cookie_file(job["id"])
     write_job(job, final=True)
     notify(job)
     return 0

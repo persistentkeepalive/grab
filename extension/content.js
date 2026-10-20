@@ -7,6 +7,10 @@
   if (window.__grabLoaded) return;
   window.__grabLoaded = true;
 
+  // Firefox names the API `browser`; Chromium browsers name it `chrome`
+  // (checked for .runtime: a page element with id="browser" also shows up as window.browser)
+  const ext = globalThis.browser && globalThis.browser.runtime ? globalThis.browser : globalThis.chrome;
+
   const MIN_W = 200;
   const MIN_H = 110;
   const QUALITIES = [
@@ -77,7 +81,7 @@
     return document.elementsFromPoint(point[0], point[1]).find((el) => el.tagName === 'VIDEO') || null;
   }
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  ext.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg && msg.cmd === 'context') {
       const t = lastContextTarget;
       const img = t && t.closest && t.closest('img');
@@ -159,11 +163,19 @@
     });
   }
 
-  chrome.runtime.sendMessage({ cmd: 'settings' }).then((s) => {
+  ext.runtime.sendMessage({ cmd: 'settings' }).then((s) => {
     if (!s || blocked(s.blocklist)) return;
     settings = s;
     installOverlay();
   }).catch(() => { /* extension reloaded; this page needs a refresh */ });
+
+  // a change in the popup (quality menu on/off, login) applies without a page
+  // refresh; a changed blocklist still needs one, as the popup says
+  ext.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.settings && changes.settings.newValue) {
+      settings = { ...settings, ...changes.settings.newValue };
+    }
+  });
 
   function installOverlay() {
     const holder = document.createElement('grab-overlay');
@@ -224,7 +236,7 @@
 
     async function loadStreams() {
       try {
-        streams = (await chrome.runtime.sendMessage({ cmd: 'streams' })) || [];
+        streams = (await ext.runtime.sendMessage({ cmd: 'streams' })) || [];
       } catch {
         streams = [];
       }
@@ -325,7 +337,7 @@
       const v = stream ? { url: stream.url, page: location.href, stream: true } : resolveVideo(current);
       let res;
       try {
-        res = await chrome.runtime.sendMessage({ cmd: 'grabVideo', ...v, title: document.title, quality });
+        res = await ext.runtime.sendMessage({ cmd: 'grabVideo', ...v, title: document.title, quality });
       } catch {
         res = { ok: false, error: 'Extension was reloaded — refresh this page' };
       }

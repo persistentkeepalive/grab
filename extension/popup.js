@@ -1,7 +1,10 @@
 // Grab — toolbar popup: download list and settings.
 
+// Firefox names the API `browser`; Chromium browsers name it `chrome`
+// (checked for .runtime: a page element with id="browser" also shows up as window.browser)
+const ext = globalThis.browser && globalThis.browser.runtime ? globalThis.browser : globalThis.chrome;
 const $ = (id) => document.getElementById(id);
-const native = (msg) => chrome.runtime.sendMessage({ cmd: 'native', msg });
+const native = (msg) => ext.runtime.sendMessage({ cmd: 'native', msg });
 const baseName = (p) => p.split(/[\\/]/).pop();  // Linux and Windows paths
 
 function el(tag, cls, text) {
@@ -72,10 +75,11 @@ function buildRow(job) {
   } else if (job.status === 'queued') {
     action('Cancel', 'cancel');
   } else if (job.status === 'paused') {
-    action('Resume', 'resume');
+    // url/page: the background collects that site's cookies again
+    action('Resume', 'resume', null, { url: job.url, page: job.page });
     action('Cancel', 'cancel', 'Stop for good (the partial file is kept)');
   } else if (job.status === 'error' || job.status === 'cancelled') {
-    action('Retry', 'resume', 'Try again, continuing from any partial download');
+    action('Retry', 'resume', 'Try again, continuing from any partial download', { url: job.url, page: job.page });
   } else if (job.status === 'done' && job.file) {
     action('Open', 'open', null, { file: true });
     action('Folder', 'open');
@@ -163,7 +167,14 @@ async function checkHelper() {
 // ---------- settings ----------
 
 async function loadSettings() {
-  const s = await chrome.runtime.sendMessage({ cmd: 'settings' });
+  const s = await ext.runtime.sendMessage({ cmd: 'settings' });
+  if (s.windows) {
+    // these browsers lock and encrypt their cookie file on Windows
+    for (const o of $('cookies').querySelectorAll('optgroup option:not([value="firefox"])')) {
+      o.disabled = true;
+      o.textContent += ' (not on Windows)';
+    }
+  }
   $('menu').checked = !!s.menu;
   $('cookies').value = s.cookies || '';
   $('blocklist').value = (s.blocklist || []).join('\n');
@@ -175,7 +186,7 @@ function saveSettings() {
     cookies: $('cookies').value,
     blocklist: $('blocklist').value.split('\n').map((l) => l.trim()).filter(Boolean),
   };
-  return chrome.storage.local.set({ settings });
+  return ext.storage.local.set({ settings });
 }
 
 // save on every keystroke: the popup can close at any moment, taking an
@@ -189,7 +200,25 @@ $('open').onclick = async () => {
 };
 $('clear').onclick = async () => { await native({ cmd: 'clear' }); refresh(); };
 
+// Firefox lets people switch off an extension's access to websites; without
+// it there's no button on videos and no cookies for "This browser"
+const ALL_SITES = { origins: ['<all_urls>'] };
+async function checkSiteAccess() {
+  let granted = true;
+  try { granted = await ext.permissions.contains(ALL_SITES); } catch { /* assume granted */ }
+  const box = $('access');
+  box.hidden = granted;
+  $('grant').onclick = async () => {
+    // must be called straight from the click, before anything else is awaited
+    if (await ext.permissions.request(ALL_SITES)) {
+      box.hidden = true;
+      notice('Done. Reload the tabs you had open.');
+    }
+  };
+}
+
 (async () => {
   await loadSettings();
+  checkSiteAccess();
   if (await checkHelper()) poll();
 })();

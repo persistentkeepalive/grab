@@ -47,6 +47,10 @@
   </header>
   <div id="status" class="status">Checking helper…</div>
   <div id="notice" class="status bad" hidden></div>
+  <div id="access" class="status bad" hidden>
+    Grab isn't allowed on websites yet, so it can't show its button.
+    <button id="grant">Allow</button>
+  </div>
   <div id="jobs"></div>
   <details>
     <summary>Settings</summary>
@@ -54,12 +58,18 @@
     <label>Use my browser login for downloads
       <select id="cookies">
         <option value="">Off</option>
-        <option value="chrome">Chrome</option>
-        <option value="brave">Brave</option>
-        <option value="chromium">Chromium</option>
-        <option value="firefox">Firefox</option>
+        <option value="this">This browser (recommended)</option>
+        <optgroup label="Another browser's saved login">
+          <option value="firefox">Firefox</option>
+          <option value="chrome">Chrome</option>
+          <option value="edge">Edge</option>
+          <option value="brave">Brave</option>
+          <option value="opera">Opera</option>
+          <option value="vivaldi">Vivaldi</option>
+          <option value="chromium">Chromium</option>
+        </optgroup>
       </select>
-      <div class="hint">Needed for private/age-gated videos (Instagram, Facebook…). yt-dlp reads that browser's cookies locally.</div>
+      <div class="hint">Needed for private/age-gated videos (Instagram, Facebook…). <b>This browser</b> gives the site's cookies to the helper on this computer, and they're deleted when the download finishes. The others read that browser's cookie file. On Windows that only works for Firefox: Chrome, Edge, Brave and the rest lock and encrypt theirs.</div>
     </label>
     <label>Never show the button on (one domain per line)
       <textarea id="blocklist" spellcheck="false"></textarea>
