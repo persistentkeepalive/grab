@@ -13,7 +13,9 @@ $Dest = Join-Path $env:LOCALAPPDATA 'Grab'
 $keys = @(
     "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$HostName",
     "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\$HostName",
-    "HKCU:\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\$HostName"
+    "HKCU:\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\$HostName",
+    "HKCU:\Software\Chromium\NativeMessagingHosts\$HostName",
+    "HKCU:\Software\Mozilla\NativeMessagingHosts\$HostName"
 ) | Where-Object { Test-Path $_ }
 
 Write-Host "`nThis will remove:" -ForegroundColor Cyan
