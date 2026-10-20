@@ -1,9 +1,11 @@
 # Grab
 
-A personal IDM-style downloader for Chrome on Linux and Windows.
+A personal IDM-style downloader for Chrome, Edge, Brave, Opera, Vivaldi,
+Chromium and Firefox on Linux and Windows.
 
 **Installing it? See [INSTALL.md](INSTALL.md)** for step-by-step setup on
-Windows and Linux. The rest of this file covers how it works.
+Windows and Linux. Problems already found and fixed are in
+[ISSUES.md](ISSUES.md). The rest of this file covers how it works.
 
 - **Hover a video** → a **Download** button appears in its top-right corner →
   pick Best / 1080p / 720p / 480p / Audio (MP3).
@@ -21,7 +23,7 @@ download finishes or fails. Downloads keep running if the browser closes.
 ## How it fits together
 
 ```
-extension/ (Chrome, MV3)                 host/grab_host.py (your user)
+extension/ (MV3, all)                    host/grab_host.py (your user)
   content.js  hover button, right-click   ┌─ ping / start / list / cancel / clear / open
   background  menus, images, sniffer ───► │  native messaging "local.grab"
   popup       list + settings             └─ spawns detached worker per job
@@ -38,6 +40,15 @@ remembers what you right-clicked. It doesn't hook the page's network
 requests, and it sends nothing anywhere except to the local helper when you
 click. Sites in the popup's blocklist never get the button.
 
+**Use my browser login → This browser**: when you start a download, the
+extension reads the cookies for that video's site (and the page's) from
+the browser and hands them to the local helper. The helper writes them to
+a file only your user can read (`state/cookies/<job id>.txt`), passes it to
+yt-dlp (`--cookies`) or aria2 (`--load-cookies`), and deletes it when the
+download finishes or you clear it from the list. A paused or failed
+download keeps it so Resume and Retry stay logged in. Nothing leaves your
+computer except the download request itself, which goes to the site.
+
 **Stream sniffing** (`webRequest` permission): the background watches the
 *addresses* of requests that tabs make, never their contents, and remembers
 video playlists (`.m3u8` HLS, `.mpd` DASH) and large direct video files. It
@@ -53,11 +64,12 @@ get around DRM, so Netflix, Prime and similar services are out of scope.
 
 ```sh
 sudo pacman -S yt-dlp aria2      # ffmpeg and deno (YouTube) are already installed
-./install.sh                     # Chrome; --brave / --chromium / --all
+./install.sh                     # registers every browser it finds
 ```
 
-Then go to `chrome://extensions`, turn on **Developer mode**, click
-**Load unpacked**, and select `extension/`. The ID should be
+Then go to `chrome://extensions` (or your browser's equivalent), turn on
+**Developer mode**, click **Load unpacked**, and select `extension/`. For
+Firefox, see the Firefox section of INSTALL.md. The ID should be
 `jhjfefgonnnilmhedbifpgogjdeceebj`, which is fixed by the `key` in the
 manifest. The helper only accepts this ID. Reload tabs that were already open.
 
@@ -71,8 +83,8 @@ extension, click its reload button in `chrome://extensions`.
 2. Double-click `windows\install.cmd`. It installs Python, yt-dlp, aria2,
    ffmpeg and deno with winget (only the ones that are missing), copies the
    helper and extension to `%LOCALAPPDATA%\Grab\`, registers the helper for
-   your user (HKCU, no admin), and runs a self-test. Add `-Edge` or `-Brave` to
-   register those browsers too.
+   your user (HKCU, no admin) for Chrome, Edge, Brave, Chromium and Firefox
+   (Opera and Vivaldi read Chrome's), and runs a self-test.
 3. In Chrome: `chrome://extensions` → **Developer mode** → **Load unpacked** →
    `%LOCALAPPDATA%\Grab\extension`. Restart Chrome once if it was open
    during the install.
@@ -83,9 +95,10 @@ what it would remove and asks first. It never touches your downloads.
 
 On Windows, files go to `Downloads\Grabbed`. The download list lives in
 `%LOCALAPPDATA%\Grab\state`, and finish/fail notifications are Windows
-toasts. Chrome encrypts its cookies on Windows in a way yt-dlp can't read, so
-**Use my browser login → Chrome** generally won't work there; choose
-**Firefox** if you're logged in to the site in Firefox.
+toasts. For logged-in downloads choose **Use my browser login → This
+browser**. The other choices make yt-dlp read a browser's cookie file from
+disk, and on Windows Chrome, Edge, Brave and the rest lock and encrypt that
+file, so only **Firefox** works that way there.
 
 ## Limits
 
@@ -94,8 +107,8 @@ toasts. Chrome encrypts its cookies on Windows in a way yt-dlp can't read, so
   others). On other sites it works when the `<video>` has a plain file URL.
   On other sites with a `blob:` player, play the video first, then pick it
   from **Detected streams** in the button menu.
-- Private or age-gated videos need **Settings → Use my browser login**. That
-  makes yt-dlp read that browser's cookies on this machine.
+- Private or age-gated videos need **Settings → Use my browser login →
+  This browser** (see above).
 - A fullscreen `<video>` element can't host the button. Use right-click →
   **Download this video**, or leave fullscreen.
 - **Pause** stops a download but keeps what it has. **Resume** continues
@@ -114,7 +127,9 @@ you no longer want:
 
 - `~/.local/share/grab/grab_host.py`
 - `~/.config/google-chrome/NativeMessagingHosts/local.grab.json` (and the
-  Brave/Chromium equivalents if you installed them, plus any `.bak-*` copies)
+  same file in the Brave, Chromium, Edge, Opera and Vivaldi folders, and
+  `~/.mozilla/native-messaging-hosts/local.grab.json` for Firefox, plus any
+  `.bak-*` copies)
 - `~/.local/state/grab/` (job list and log)
 
 `~/Downloads/Grabbed/` holds your downloads. Keep it or delete it yourself.

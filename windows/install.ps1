@@ -1,18 +1,19 @@
 <#
 Install Grab on Windows for the current user (no admin rights needed).
 
-  install.cmd                 Chrome
-  install.cmd -Edge -Brave    also register the helper for Edge / Brave
+  install.cmd
 
 What it does:
   1. Installs Python, yt-dlp, aria2, ffmpeg and deno with winget (skips any
      that are already there).
   2. Copies the helper and the extension to %LOCALAPPDATA%\Grab\.
-  3. Registers the helper with the browser under HKCU (your user only).
+  3. Registers the helper under HKCU (your user only) for Chrome, Edge, Brave,
+     Chromium and Firefox. Opera and Vivaldi read Chrome's registration.
   4. Runs a self-test that talks to the helper the way Chrome does.
 Re-running it updates the files in place. Nothing is deleted.
 #>
 param(
+    # older versions registered Edge/Brave only on request; now always, so these do nothing
     [switch]$Edge,
     [switch]$Brave,
     [switch]$SkipWinget
@@ -23,6 +24,7 @@ Set-StrictMode -Version 2
 
 $HostName = 'local.grab'
 $ExtId    = 'jhjfefgonnnilmhedbifpgogjdeceebj'   # fixed by the "key" in extension\manifest.json
+$GeckoId  = 'grab@local.grab'                    # Firefox: browser_specific_settings in the same file
 $Root     = Split-Path -Parent $PSScriptRoot
 $Dest     = Join-Path $env:LOCALAPPDATA 'Grab'
 $Utf8     = New-Object System.Text.UTF8Encoding($false)   # Chrome's JSON reader doesn't want a BOM
@@ -116,6 +118,8 @@ Copy-Item (Join-Path $Root 'host\selftest.py') $Dest -Force
 # robocopy /E: copy the folder tree into place, never deleting anything there
 & robocopy (Join-Path $Root 'extension') (Join-Path $Dest 'extension') /E /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { Say "Copying the extension failed (robocopy exit $LASTEXITCODE)." 'Red'; exit 1 }
+& $Python (Join-Path $Root 'firefox\make_firefox.py') (Join-Path $Root 'extension') (Join-Path $Dest 'extension-firefox') | Out-Host
+if ($LASTEXITCODE -ne 0) { Say "Making the Firefox copy of the extension failed." 'Red'; exit 1 }
 
 $bat = Join-Path $Dest 'grab_host.bat'
 if ($Python -match '[^\x00-\x7F]') {
@@ -133,23 +137,40 @@ $manifest = [ordered]@{
     allowed_origins = @("chrome-extension://$ExtId/")
 }
 [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json), $Utf8)
+
+# Firefox's format names the add-on instead of a chrome-extension:// origin
+$firefoxManifestPath = Join-Path $Dest "$HostName.firefox.json"
+$firefoxManifest = [ordered]@{
+    name               = $HostName
+    description        = 'Grab download helper'
+    path               = $bat
+    type               = 'stdio'
+    allowed_extensions = @($GeckoId)
+}
+[IO.File]::WriteAllText($firefoxManifestPath, ($firefoxManifest | ConvertTo-Json), $Utf8)
 Say "  helper:    $bat"
-Say "  manifest:  $manifestPath"
+Say "  manifests: $manifestPath"
+Say "             $firefoxManifestPath"
 
 # ---------- 3. registry ----------
 
+# Registering a browser that isn't installed is harmless: nothing reads the key.
 Say "`n== Browser registration (HKCU)" 'Cyan'
-$keys = @(@{ Name = 'Chrome'; Key = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$HostName" })
-if ($Edge)  { $keys += @{ Name = 'Edge';  Key = "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\$HostName" } }
-if ($Brave) { $keys += @{ Name = 'Brave'; Key = "HKCU:\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\$HostName" } }
+$keys = @(
+    @{ Name = 'Chrome, Opera, Vivaldi'; Key = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$HostName"; File = $manifestPath },
+    @{ Name = 'Edge';     Key = "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\$HostName";                File = $manifestPath },
+    @{ Name = 'Brave';    Key = "HKCU:\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\$HostName";   File = $manifestPath },
+    @{ Name = 'Chromium'; Key = "HKCU:\Software\Chromium\NativeMessagingHosts\$HostName";                      File = $manifestPath },
+    @{ Name = 'Firefox';  Key = "HKCU:\Software\Mozilla\NativeMessagingHosts\$HostName";                       File = $firefoxManifestPath }
+)
 foreach ($k in $keys) {
     if (Test-Path $k.Key) {
         $old = (Get-Item $k.Key).GetValue('')
-        if ($old -and $old -ne $manifestPath) { Say "  $($k.Name): replacing previous value: $old" 'Yellow' }
+        if ($old -and $old -ne $k.File) { Say "  $($k.Name): replacing previous value: $old" 'Yellow' }
     } else {
         New-Item -Path $k.Key -Force | Out-Null
     }
-    Set-ItemProperty -Path $k.Key -Name '(default)' -Value $manifestPath
+    Set-ItemProperty -Path $k.Key -Name '(default)' -Value $k.File
     Say "  $($k.Name): $($k.Key)"
 }
 
@@ -164,10 +185,13 @@ if ($failed.Count -gt 0) { Say ("winget couldn't install: " + ($failed -join ', 
 if ($testOk) { Say 'Helper is working.' 'Green' } else { Say 'Self-test failed - see above. Send a screenshot of this window.' 'Red' }
 Say @"
 
-Last step, in Chrome:
-  1. Open chrome://extensions and turn on "Developer mode" (top right).
-  2. Click "Load unpacked" and choose:
-       $Dest\extension
-  3. The ID should read $ExtId.
-  If Chrome was open while this ran, restart it once so it sees the new tools.
+Last step, in your browser:
+  Chrome, Edge, Brave, Opera, Vivaldi:
+    1. Open the extensions page (chrome://extensions, edge://extensions, ...)
+       and turn on "Developer mode".
+    2. Click "Load unpacked" and choose:
+         $Dest\extension
+    3. The ID should read $ExtId.
+  Firefox: load $Dest\extension-firefox (see "Firefox" in INSTALL.md).
+  If the browser was open while this ran, restart it once so it sees the new tools.
 "@ 'White'

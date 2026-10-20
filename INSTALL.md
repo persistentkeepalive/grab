@@ -1,14 +1,14 @@
 # Installing Grab
 
-Grab adds a **Download** button to videos in Chrome, plus right-click options
+Grab adds a **Download** button to videos in your browser, plus right-click options
 to save full-size images and to download big files quickly. Everything runs
 on your own computer: there are no accounts, servers or tracking.
 
-**You need:** Windows 10/11 or Linux, Google Chrome (Brave, Edge and Chromium
-work too), and about 5 minutes.
+**You need:** Windows 10/11 or Linux, a browser (Chrome, Edge, Brave, Opera,
+Vivaldi, Chromium, or Firefox 128 or newer), and about 5 minutes.
 
 There are two parts: a small helper program that does the downloading, and
-the Chrome extension. Set up the helper first (step 2), then the extension
+the browser extension. Set up the helper first (step 2), then the extension
 (step 3).
 
 ---
@@ -43,15 +43,10 @@ Use whichever of these applies:
 3. Wait for **"Helper is working."** in green. The window then shows the
    folder to use in step 3.
 
-**Using Brave or Edge?** Run it from a terminal with an option. Open the
-`windows` folder, click the address bar, type `cmd` and press Enter, then:
+It sets the helper up for Chrome, Edge, Brave, Opera, Vivaldi, Chromium and
+Firefox all at once, so it doesn't matter which one you use.
 
-```
-install.cmd -Brave
-install.cmd -Edge
-```
-
-If Chrome was open during the install, **close and reopen it once**.
+If your browser was open during the install, **close and reopen it once**.
 
 ---
 
@@ -85,24 +80,30 @@ curl -fsSL https://deno.land/install.sh | sh
 
 **2. Install the helper** (no sudo):
 ```sh
-./install.sh              # Google Chrome
-./install.sh --brave      # or --chromium, --edge, --all
+./install.sh              # every browser it finds, plus Chrome
+./install.sh --brave      # also a browser you haven't opened yet
+                          # (--edge, --opera, --vivaldi, --chromium, --firefox, --all)
 ```
 It finishes with a self-test; look for `helper OK` and `yt-dlp, aria2 and
 ffmpeg found`. If tools are still missing, it prints the exact commands to
 run. Run those, then run `./install.sh` again.
 
-> **Snap and Flatpak browsers don't work.** They're sandboxed and can't start
-> the helper. Ubuntu's default `chromium` is a Snap, so use **Google Chrome**
-> (the `.deb` from google.com/chrome) or Brave instead.
+> **Snap and Flatpak browsers usually don't work.** They're sandboxed and
+> can't start the helper. Ubuntu's default `chromium` is a Snap, so use
+> **Google Chrome** (the `.deb` from google.com/chrome) or Brave instead. The
+> Snap Firefox on recent Ubuntu can run helpers; if Grab says the helper isn't
+> installed there, use Mozilla's `.deb` Firefox.
 
 ---
 
-## 3. Add the extension to Chrome (Windows and Linux)
+## 3. Add the extension to your browser (Windows and Linux)
 
-1. In Chrome, go to **`chrome://extensions`** (Brave: `brave://extensions`,
-   Edge: `edge://extensions`).
-2. Turn on **Developer mode** (top right).
+### Chrome, Edge, Brave, Opera, Vivaldi, Chromium
+
+1. Go to the extensions page: **`chrome://extensions`** (Edge:
+   `edge://extensions`, Brave: `brave://extensions`, Opera:
+   `opera://extensions`, Vivaldi: `vivaldi://extensions`).
+2. Turn on **Developer mode** (top right; on the left in Edge).
 3. Click **Load unpacked** and choose the extension folder:
    - **Windows:** `%LOCALAPPDATA%\Grab\extension`. Paste that into the folder
      picker's address bar.
@@ -114,9 +115,41 @@ run. Run those, then run `./install.sh` again.
 Click the Grab icon. The top line should read *"Saving to …/Downloads/Grabbed"*.
 If it shows a red message instead, see Troubleshooting below.
 
-Chrome may sometimes remind you that developer-mode extensions are on. That's
-expected for extensions that aren't from the Chrome Web Store, and it's safe
-to keep them on.
+The browser may sometimes remind you that developer-mode extensions are on.
+That's expected for extensions that aren't from a web store, and it's safe to
+keep them on.
+
+### Firefox
+
+Firefox only keeps add-ons that Mozilla has signed, so there are two ways:
+
+**Quick try (until Firefox closes):**
+1. Go to **`about:debugging#/runtime/this-firefox`**.
+2. Click **Load Temporary Add-on…** and pick **`manifest.json`** inside the
+   Firefox copy the installer made: `%LOCALAPPDATA%\Grab\extension-firefox` on
+   Windows, `~/.local/share/grab/extension-firefox` on Linux. (Not the plain
+   `extension` folder: that one is for Chrome and the others.)
+
+**Keep it installed:** make a zip of the `extension-firefox` folder's *contents*:
+- **Windows** (PowerShell):
+  `Compress-Archive -Path "$env:LOCALAPPDATA\Grab\extension-firefox\*" -DestinationPath "$env:USERPROFILE\Desktop\grab.zip" -Force`
+- **Linux:** `cd ~/.local/share/grab/extension-firefox && zip -r ~/grab.zip .`
+
+Then either:
+- **Get it signed (any Firefox, free):** sign in at
+  [addons.mozilla.org/developers](https://addons.mozilla.org/developers/),
+  choose **Submit a New Add-on → On your own**, upload `grab.zip`, and download
+  the signed `.xpi` it gives back. In Firefox: `about:addons` → gear icon →
+  **Install Add-on From File…** → pick the `.xpi`. Signing "on your own" doesn't
+  publish it; only you get the file.
+- **Or skip signing (Firefox Developer Edition, Nightly or ESR only):** open
+  `about:config`, set `xpinstall.signatures.required` to `false`, rename
+  `grab.zip` to `grab.xpi`, and install it from `about:addons` as above.
+
+If the Grab popup says it isn't allowed on websites, click **Allow** there (or
+`about:addons` → Grab → **Permissions** → turn on access to all websites), then
+reload your tabs. Firefox doesn't show an extension ID; it uses
+`grab@local.grab`, which the helper is registered for.
 
 ---
 
@@ -132,15 +165,16 @@ to keep them on.
 
 - Files go to **Downloads/Grabbed**. You get a notification when each one
   finishes.
-- Downloads keep going if you close Chrome. **Pause** keeps what's already
+- Downloads keep going if you close the browser. **Pause** keeps what's already
   downloaded, and **Resume** carries on from there, even after a restart.
 - **Video on a site Grab doesn't know?** Play it for a few seconds, then click
   **Download**. A **Detected streams** section appears in the menu; pick the
   one with the right quality or length.
-- **Private or members-only videos** (Instagram, Facebook…): in the Grab popup
-  open **Settings → Use my browser login** and choose the browser you're
-  logged in with. **On Windows choose Firefox**: Chrome encrypts its logins
-  there in a way the downloader can't read.
+- **Private or members-only videos** (Instagram, Facebook…): log in to the
+  site in your browser, then in the Grab popup open **Settings → Use my
+  browser login** and choose **This browser**. It works in every supported
+  browser, on Windows too. The site's cookies go to the helper on your computer
+  only, and are deleted when the download finishes.
 - **Settings → Never show the button on** lists sites where the Download
   button stays hidden.
 
@@ -157,7 +191,9 @@ Get the new version (new zip, or `git pull`), then:
 - **Windows:** run `windows\install.cmd` again.
 - **Linux:** run `./install.sh` again.
 
-Then click **↻** on Grab in `chrome://extensions` and reload your open tabs.
+Then click **↻** on Grab in `chrome://extensions` (or your browser's
+extensions page) and reload your open tabs. Firefox: load or install the new
+version again (see Firefox above).
 
 Keep yt-dlp current; sites change often and old versions stop working:
 - **Windows:** `winget upgrade yt-dlp.yt-dlp`
@@ -168,7 +204,7 @@ Keep yt-dlp current; sites change often and old versions stop working:
 
 ## Uninstalling
 
-1. Remove Grab in `chrome://extensions`.
+1. Remove Grab from your browser's extensions page (Firefox: `about:addons`).
 2. Then:
    - **Windows:** double-click `windows\uninstall.cmd`. It lists exactly what it
      will remove and waits for you to type `YES`. Your downloads are never
@@ -177,7 +213,8 @@ Keep yt-dlp current; sites change often and old versions stop working:
      - `~/.local/share/grab/`
      - `~/.local/state/grab/` (the download list)
      - `local.grab.json` in `~/.config/google-chrome/NativeMessagingHosts/`
-       (or the Brave, Chromium or Edge equivalent)
+       (and the Brave, Chromium, Edge, Opera or Vivaldi equivalent), and in
+       `~/.mozilla/native-messaging-hosts/` for Firefox
 
 The tools (yt-dlp, aria2, ffmpeg, deno, Python) stay installed; remove them
 with your package manager or `winget uninstall` if nothing else uses them.
@@ -188,13 +225,15 @@ with your package manager or `winget uninstall` if nothing else uses them.
 
 | What you see | Fix |
 |---|---|
-| Popup: *"Grab helper is not installed"* | The install step didn't finish, or Chrome was open during it. Run the installer again, then restart Chrome. |
-| Popup: *"Missing: yt-dlp…"* | Install the missing tool (step 2), run the installer again, restart Chrome. |
+| Popup: *"Grab helper is not installed"* | The install step didn't finish, or the browser was open during it. Run the installer again, then restart the browser. |
+| Popup: *"Missing: yt-dlp…"* | Install the missing tool (step 2), run the installer again, restart the browser. |
+| *"Could not copy Chrome cookie database"*, or a cookie decrypt error | **Settings → Use my browser login → This browser**, then **Retry**. |
 | No Download button on videos | Reload the tab. Check the site isn't in **Settings → Never show the button on**. Very small videos (under ~200×110) don't get the button. |
 | Button says **Failed** | Hover over it to see why. *"Unsupported URL"* on an unknown site: play the video, then use **Detected streams**. |
 | YouTube fails or only offers low quality | Update yt-dlp (see Updating) and make sure **deno** is installed. |
 | Windows: *"Windows protected your PC"* | **More info → Run anyway**, or Unblock the zip before unzipping (step 1). |
-| Linux: nothing happens at all | Snap/Flatpak browser? Use the `.deb`/`.rpm` Chrome or Brave. |
+| Linux: nothing happens at all | Snap/Flatpak browser? Use the `.deb`/`.rpm` Chrome, Brave or Firefox. |
+| Firefox: no button, or no **Allow** prompt | Check `about:addons` → Grab → **Permissions** → access to all websites, then reload the tab. |
 
 Still stuck? Send a screenshot of the installer window or the popup, plus the
 log file:
