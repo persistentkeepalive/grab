@@ -106,7 +106,9 @@ jobs:
             if (Test-Path "$app\$f") { throw "still there after uninstall: $f" }
           }
           if (Test-Path 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\local.grab') { throw 'registry key left behind' }
-          if (-not (Test-Path "$app\state\host.log")) { throw 'uninstall removed the download list/log' }
+          'left after uninstall:'
+          Get-ChildItem $app -Recurse -Depth 1 | ForEach-Object { '  ' + $_.FullName.Substring($app.Length) }
+          if (-not (Test-Path "$app\state\jobs")) { throw 'uninstall removed the download list (state\jobs)' }
           'uninstalled; state\ kept'
 
       - uses: actions/upload-artifact@v4
