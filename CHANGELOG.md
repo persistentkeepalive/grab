@@ -27,6 +27,10 @@ What changed in each release of Grab. The newest is at the top.
 - **Download torrents:** right-click a magnet or `.torrent` link → **Download
   torrent**, or paste one into the popup (**Add a torrent or magnet link**).
   Progress, pause, resume and cancel work as for other downloads.
+- **Find the torrents on a page:** paste a page's link into **Torrents** in
+  the popup, or open the page and press **Find torrents on this tab**. Grab
+  lists its magnet and `.torrent` links with their names and sizes; tick the
+  ones you want and press **Download selected**.
 - Grab **stops sharing as soon as a torrent is downloaded** (no seeding
   afterwards), and gives up when no one has sent anything for 10 minutes.
 - Fixed: **Download link (fast)** on a `.torrent` link started the torrent

@@ -201,28 +201,138 @@ $('open').onclick = async () => {
 };
 $('clear').onclick = async () => { await native({ cmd: 'clear' }); refresh(); };
 
-async function addTorrent() {
+// ---------- torrents: a link, or the torrents found on a page ----------
+
+const isTorrentLink = (url) => /^magnet:\?/i.test(url) || /^https?:\/\/[^?#]+\.torrent(?:[?#]|$)/i.test(url);
+
+async function startTorrents(list, page) {
+  let started = 0;
+  for (const t of list) {
+    const res = await ext.runtime.sendMessage({ cmd: 'grabTorrent', url: t.url, page });
+    if (res && res.ok) started++;
+    else notice(`${t.name || t.url}: ${(res && res.error) || 'couldn\'t start'}`);
+  }
+  if (started) refresh();
+  return started;
+}
+
+let found = { list: [], page: undefined };
+
+function showFound(list, page, where) {
+  found = { list, page };
+  const box = $('found');
+  const items = $('foundList');
+  items.replaceChildren();
+  if (!list.length) {
+    box.hidden = true;
+    notice(`No torrents found on ${where}.`);
+    return;
+  }
+  for (const [i, t] of list.entries()) {
+    const label = el('label');
+    const box2 = el('input');
+    box2.type = 'checkbox';
+    box2.dataset.i = String(i);
+    box2.onchange = updateFoundButtons;
+    const text = el('div');
+    text.appendChild(el('div', 'name', t.name));
+    text.appendChild(el('div', 'info', [t.kind === 'magnet' ? 'Magnet' : '.torrent file', t.size].filter(Boolean).join(' · ')));
+    text.title = t.url;
+    label.append(box2, text);
+    items.appendChild(label);
+  }
+  $('foundCount').textContent = `${list.length} torrent${list.length === 1 ? '' : 's'} on ${where}`;
+  box.hidden = false;
+  updateFoundButtons();
+}
+
+function checkedFound() {
+  return [...$('foundList').querySelectorAll('input:checked')].map((b) => found.list[Number(b.dataset.i)]);
+}
+
+function updateFoundButtons() {
+  const n = checkedFound().length;
+  const all = $('foundList').querySelectorAll('input').length;
+  $('foundGo').disabled = !n;
+  $('foundGo').textContent = n ? `Download ${n} selected` : 'Download selected';
+  $('foundAll').textContent = n === all ? 'Select none' : 'Select all';
+}
+
+$('foundAll').onclick = () => {
+  const boxes = [...$('foundList').querySelectorAll('input')];
+  const on = !boxes.every((b) => b.checked);
+  boxes.forEach((b) => { b.checked = on; });
+  updateFoundButtons();
+};
+
+$('foundGo').onclick = async () => {
+  const picked = checkedFound();
+  $('foundGo').disabled = true;
+  const started = await startTorrents(picked, found.page);
+  if (started === picked.length) $('found').hidden = true;
+  else updateFoundButtons();
+};
+
+// a pasted page link: read it here (with this browser's cookies) and list its torrents
+async function scanPage(url) {
+  let res;
+  try {
+    res = await fetch(url, { credentials: 'include' });
+  } catch {
+    notice('Couldn\'t load that page. Open it in a tab and use Find torrents on this tab.');
+    return;
+  }
+  // a download link that doesn't end in .torrent, but is one
+  if (/bittorrent/i.test(res.headers.get('content-type') || '')) {
+    if (await startTorrents([{ url }])) $('torrentUrl').value = '';
+    return;
+  }
+  if (!res.ok) {
+    notice(`That page answered HTTP ${res.status}. Open it in a tab and use Find torrents on this tab.`);
+    return;
+  }
+  const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+  const list = globalThis.grabFindTorrents(doc, res.url || url);
+  showFound(list, res.url || url, 'that page');
+  // nothing in the HTML: it may build its links with JavaScript
+  if (!list.length) notice('No torrents in that page\'s HTML. If it shows some, open it in a tab and use Find torrents on this tab.');
+}
+
+async function goTorrent() {
   const input = $('torrentUrl');
   const url = input.value.trim();
   if (!/^(magnet:\?|https?:\/\/)/i.test(url)) {
-    notice('Paste a magnet link (magnet:?xt=…) or a link to a .torrent file.');
+    notice('Paste a magnet link, a link to a .torrent file, or the link of a page with torrents.');
     return;
   }
   $('torrentGo').disabled = true;
   try {
-    const res = await ext.runtime.sendMessage({ cmd: 'grabTorrent', url });
-    if (res && res.ok) {
-      input.value = '';
-      refresh();
+    if (isTorrentLink(url)) {
+      if (await startTorrents([{ url }])) input.value = '';
     } else {
-      notice((res && res.error) || 'Couldn\'t start the torrent');
+      await scanPage(url);
     }
   } finally {
     $('torrentGo').disabled = false;
   }
 }
-$('torrentGo').onclick = addTorrent;
-$('torrentUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') addTorrent(); });
+$('torrentGo').onclick = goTorrent;
+$('torrentUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') goTorrent(); });
+
+$('torrentTab').onclick = async () => {
+  const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+  let res = null;
+  try {
+    res = tab && await ext.tabs.sendMessage(tab.id, { cmd: 'findTorrents' }, { frameId: 0 });
+  } catch { /* no content script: a browser page, or opened before Grab was (re)loaded */ }
+  if (!res || !res.ok) {
+    notice(tab && /^https?:/.test(tab.url || '')
+      ? 'Reload that tab, then try again.'
+      : 'Open a web page with torrents first.');
+    return;
+  }
+  showFound(res.torrents, tab.url, 'this tab');
+};
 
 // Firefox lets people switch off an extension's access to websites; without
 // it there's no button on videos and no cookies for "This browser"

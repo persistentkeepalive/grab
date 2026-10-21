@@ -135,7 +135,8 @@ instead, see Troubleshooting below.
 | Save a full-size image | Right-click it → **Save full-size image** |
 | Download a big file fast | Right-click the link → **Download link (fast, 16 connections)** |
 | Download the video on a page | Right-click the page → **Download video on this page** |
-| Download a torrent | Right-click a magnet or `.torrent` link → **Download torrent**, or paste the link under **Add a torrent or magnet link** in the Grab popup |
+| Download a torrent | Right-click a magnet or `.torrent` link → **Download torrent**, or paste the link under **Torrents** in the Grab popup |
+| Pick torrents from a page | In the popup's **Torrents**, paste the page's link and press **Go**, or open the page and press **Find torrents on this tab**. Tick the ones you want → **Download selected** |
 | See progress, pause, resume, cancel | Click the Grab icon in the toolbar |
 
 - Files go to **Downloads\Grabbed**, and you get a notification when each one

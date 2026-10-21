@@ -379,8 +379,8 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return sender.tab ? streamsForMenu(sender.tab.id) : [];
       case 'settings':
         return { ...(await getSettings()), windows: await isWindows() };
-      case 'grabTorrent': // popup: a pasted magnet or .torrent link
-        return startTorrent({ url: String(msg.url || '').trim() });
+      case 'grabTorrent': // popup: a pasted magnet or .torrent link, or one found on a page
+        return startTorrent({ url: String(msg.url || '').trim(), page: typeof msg.page === 'string' ? msg.page : undefined });
       case 'native': // popup passthrough: ping / list / cancel / clear / open
         if (!['ping', 'list', 'cancel', 'pause', 'resume', 'clear', 'open'].includes(msg.msg && msg.msg.cmd)) {
           return { ok: false, error: 'not allowed' };
