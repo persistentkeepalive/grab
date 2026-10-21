@@ -15,20 +15,24 @@ the browser extension. Set up the helper first (step 2), then the extension
 
 ## 1. Get the files
 
-**Windows, with the setup program** (`Grab-Setup-<version>.exe`, from the
-GitHub repo's **Releases** page or sent to you): you can skip this and go
-straight to step 2a. The setup has everything in it.
+Open the **[Releases page](https://github.com/persistentkeepalive/grab/releases/latest)**
+and download the file for your system:
 
-Otherwise, use whichever of these applies:
+| Your system | File |
+|---|---|
+| **Windows** (easiest) | `Grab-Setup-<version>.exe`. Nothing to unzip: go straight to step 2a. |
+| Windows, script install | `grab-<version>-windows.zip` |
+| **Linux** | `grab-<version>-linux.tar.gz` |
 
-- **You were sent a zip:** save it and unzip it somewhere permanent, such as
-  `Documents\Grab` or `~/Apps/grab`. Not your Downloads folder, and not a
-  temporary folder.
-- **You have access to the GitHub repo:** open it, click **Code → Download
-  ZIP**, then unzip it as above. If you use git: `git clone <repo URL>`.
+Unpack the zip or tar.gz somewhere permanent, such as `Documents\Grab` or
+`~/Apps/grab`. Not your Downloads folder, and not a temporary folder: the
+browser loads the extension from there. On Linux:
+`tar -xzf grab-<version>-linux.tar.gz -C ~/Apps`.
 
-**Windows:** before unzipping, right-click the zip → **Properties** → tick
+**Windows zip:** before unzipping, right-click it → **Properties** → tick
 **Unblock** → **OK**. Otherwise Windows warns about every script inside.
+
+Developers can `git clone` the repo instead; it has the same files.
 
 ---
 
