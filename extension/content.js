@@ -182,37 +182,47 @@
     }
   });
 
+  // The button's font. @font-face doesn't take effect inside a shadow root,
+  // so it's declared on the page, under a name no site uses.
+  function addFont() {
+    const style = document.createElement('style');
+    style.textContent = [400, 600].map((w) => `@font-face { font-family: "Grab Plex Sans"; font-weight: ${w}; font-display: swap; src: url("${ext.runtime.getURL(`fonts/ibm-plex-sans-latin-${w}.woff2`)}") format("woff2"); }`).join('\n');
+    (document.head || document.documentElement).appendChild(style);
+  }
+
   function installOverlay() {
+    addFont();
     const holder = document.createElement('grab-overlay');
     holder.style.cssText = 'all:initial;position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;';
     const shadow = holder.attachShadow({ mode: 'closed' });
     shadow.innerHTML = `
       <style>
         :host { all: initial; }
-        .wrap { position: fixed; display: none; font: 13px/1.2 system-ui, sans-serif; }
+        .wrap { position: fixed; display: none; font: 12.5px/1.25 "Grab Plex Sans", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
         .wrap.show { display: block; }
         button.main {
-          display: flex; align-items: center; gap: 6px; cursor: pointer;
-          padding: 6px 10px; border: 0; border-radius: 8px;
-          background: rgba(20, 20, 24, .82); color: #fff; font: inherit; font-weight: 600;
-          box-shadow: 0 2px 10px rgba(0,0,0,.35); backdrop-filter: blur(6px);
+          display: flex; align-items: center; gap: 5px; cursor: pointer;
+          padding: 5px 10px 5px 8px; border: 0; border-radius: 6px;
+          background: rgba(17, 19, 24, .88); color: #fff; font: inherit; font-size: 12px; font-weight: 600; line-height: 1;
+          box-shadow: 0 1px 3px rgba(0,0,0,.4); transition: background .15s;
         }
         button.main:hover { background: #2563eb; }
-        button.main svg { width: 15px; height: 15px; }
+        button.main:active { transform: scale(.97); }
+        button.main svg { width: 13px; height: 13px; }
         .menu {
-          display: none; position: absolute; right: 0; top: calc(100% + 4px); min-width: 170px;
-          padding: 4px; border-radius: 8px; background: #1c1c21; color: #eee;
-          box-shadow: 0 6px 24px rgba(0,0,0,.45);
+          display: none; position: absolute; right: 0; top: calc(100% + 6px); min-width: 184px;
+          padding: 4px; border-radius: 8px; background: #17191e; color: #eceef2;
+          box-shadow: 0 0 0 1px rgba(255,255,255,.06), 0 8px 24px rgba(0,0,0,.45);
         }
         .menu.open { display: block; }
         .menu button {
-          display: block; width: 100%; text-align: left; padding: 7px 10px; border: 0; border-radius: 6px;
+          display: block; width: 100%; text-align: left; padding: 6px 8px; border: 0; border-radius: 5px;
           background: none; color: inherit; font: inherit; cursor: pointer;
         }
         .menu button:hover { background: #2563eb; color: #fff; }
         .menu button:disabled { opacity: .55; cursor: default; background: none; color: inherit; }
-        .menu .head { padding: 6px 10px 3px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #9ca3af; }
-        .menu .sep { height: 1px; margin: 4px 6px; background: #33333b; }
+        .menu .head { padding: 5px 8px 3px; font-size: 11px; color: #9aa0ab; }
+        .menu .sep { height: 1px; margin: 3px 6px; background: #2a2d34; }
         .menu .streams:empty, .menu .streams:empty + .sep { display: none; }
       </style>
       <div class="wrap">

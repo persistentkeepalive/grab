@@ -2,6 +2,15 @@
 
 What changed in each release of Grab. The newest is at the top.
 
+## Unreleased
+
+### Look
+- **A cleaner, flat design** in the popup and on the Download button, set in
+  IBM Plex Sans (bundled with the extension, so nothing loads from the web).
+- The popup's **Downloads, Torrents and Settings** are tabs now, and it
+  opens on the one you used last. Starting torrents switches to Downloads.
+- The **Download button over videos** is smaller, and its menu more compact.
+
 ## 0.4.0 (2026-10-21)
 
 ### Windows setup

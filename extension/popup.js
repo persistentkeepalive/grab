@@ -201,6 +201,23 @@ $('open').onclick = async () => {
 };
 $('clear').onclick = async () => { await native({ cmd: 'clear' }); refresh(); };
 
+// ---------- tabs: Downloads / Torrents / Settings ----------
+
+const TABS = ['downloads', 'torrents', 'settings'];
+function showTab(name) {
+  for (const t of TABS) {
+    $(`tab-${t}`).setAttribute('aria-selected', String(t === name));
+    $(`panel-${t}`).hidden = t !== name;
+  }
+  try { localStorage.setItem('tab', name); } catch { /* not kept; fine */ }
+}
+for (const t of TABS) $(`tab-${t}`).onclick = () => showTab(t);
+{
+  let last = 'downloads';
+  try { last = localStorage.getItem('tab') || last; } catch { /* default */ }
+  showTab(TABS.includes(last) ? last : 'downloads');
+}
+
 // ---------- torrents: a link, or the torrents found on a page ----------
 
 const isTorrentLink = (url) => /^magnet:\?/i.test(url) || /^https?:\/\/[^?#]+\.torrent(?:[?#]|$)/i.test(url);
@@ -212,7 +229,10 @@ async function startTorrents(list, page) {
     if (res && res.ok) started++;
     else notice(`${t.name || t.url}: ${(res && res.error) || 'couldn\'t start'}`);
   }
-  if (started) refresh();
+  if (started) {
+    refresh();
+    showTab('downloads'); // see them start
+  }
   return started;
 }
 
