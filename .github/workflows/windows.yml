@@ -89,6 +89,10 @@ jobs:
           $entries = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
             Where-Object { $_.GetValue('DisplayName') -eq 'Grab' })
           if ($entries.Count -ne 1) { throw "$($entries.Count) 'Grab' entries in Apps, wanted 1: $($entries.PSChildName -join ', ')" }
+          # one uninstaller that knows both installs, not a second unins001.exe
+          $unins = @(Get-ChildItem "$app\unins*.exe" | ForEach-Object Name)
+          if ($unins.Count -ne 1) { throw "uninstallers in the app folder: $($unins -join ', ')" }
+          "uninstaller: $unins; Apps runs $($entries[0].GetValue('UninstallString'))"
 
       - name: Self-test (as the setup runs it)
         run: |
@@ -116,12 +120,17 @@ jobs:
           'still running from the app folder:'
           Get-Process | Where-Object { $_.Path -like "$app\*" } | ForEach-Object { "  $($_.Id) $($_.Path)" }
           $log = Join-Path $env:RUNNER_TEMP 'uninstall.log'
-          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log" -Wait
+          # the uninstaller Settings > Apps runs
+          $entry = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
+            Where-Object { $_.GetValue('DisplayName') -eq 'Grab' } | Select-Object -First 1
+          $uninstaller = $entry.GetValue('UninstallString').Trim('"')
+          "running $uninstaller"
+          Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log" -Wait
           # the uninstaller hands over to a temporary copy of itself (_iu*.tmp); wait for that
           for ($i = 0; $i -lt 180 -and (Get-Process | Where-Object { $_.ProcessName -like '_iu*' -or $_.ProcessName -like 'unins*' }); $i++) { Start-Sleep 1 }
           'left after uninstall:'
           Get-ChildItem $app -Recurse -Depth 1 | ForEach-Object { '  ' + $_.FullName.Substring($app.Length) }
-          $left = @('python', 'bin', 'extension', 'extension-firefox', 'licenses', 'grab_host.bat', 'grab_host.py', 'local.grab.json', 'unins000.exe') |
+          $left = @('python', 'bin', 'extension', 'extension-firefox', 'licenses', 'grab_host.bat', 'grab_host.py', 'local.grab.json', 'unins000.exe', 'unins001.exe') |
             Where-Object { Test-Path "$app\$_" }
           if ($left) {
             if (Test-Path $log) { Get-Content $log -Tail 60 }

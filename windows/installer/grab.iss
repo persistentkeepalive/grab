@@ -25,7 +25,9 @@ DefaultGroupName=Grab
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+; no ArchitecturesInstallIn64BitMode: v0.3.0 installed in 32-bit mode, and
+; Inno Setup only adds to an uninstaller of the same mode (else a second
+; unins001.exe appears). A per-user install gains nothing from 64-bit mode.
 MinVersion=10.0
 OutputDir={#OutDir}
 OutputBaseFilename=Grab-Setup-{#AppVersion}
