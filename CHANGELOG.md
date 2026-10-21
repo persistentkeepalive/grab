@@ -2,7 +2,7 @@
 
 What changed in each release of Grab. The newest is at the top.
 
-## Unreleased
+## 0.4.0 (2026-10-21)
 
 ### Windows setup
 - **`Grab-Setup.exe` now brings everything.** It ships its own copy of
