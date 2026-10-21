@@ -23,8 +23,6 @@ import uuid
 from pathlib import Path
 
 WINDOWS = os.name == "nt"
-# built into grab_host.exe by PyInstaller (the Windows setup) instead of run as a script
-FROZEN = getattr(sys, "frozen", False)
 HOME = Path.home()
 
 
@@ -53,13 +51,17 @@ if WINDOWS:
     LOCAL = Path(os.environ.get("LOCALAPPDATA") or HOME / "AppData/Local")
     STATE_DIR = LOCAL / "Grab" / "state"
     DOWNLOADS = windows_downloads_dir()
-    # winget's portable-app links; Chrome started before an install doesn't
-    # have them on PATH yet
+    # bin\ next to this file: the tools Grab-Setup.exe ships (search_path puts
+    # it first). Then winget's portable-app links; Chrome started before an
+    # install doesn't have them on PATH yet
+    BUNDLED_BIN = Path(__file__).resolve().parent / "bin"
     EXTRA_PATH = [str(LOCAL / "Microsoft" / "WinGet" / "Links")]
-    INSTALL_HINT = {"yt-dlp": "winget install yt-dlp.yt-dlp", "aria2c": "winget install aria2.aria2"}
+    INSTALL_HINT = {"yt-dlp": "run Grab-Setup.exe again, or: winget install yt-dlp.yt-dlp",
+                    "aria2c": "run Grab-Setup.exe again, or: winget install aria2.aria2"}
 else:
     STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "grab"
     DOWNLOADS = HOME / "Downloads"
+    BUNDLED_BIN = None
     # Chrome may start us with a minimal PATH; ~/.local/bin and ~/.deno/bin
     # are where the official yt-dlp and deno installers put them
     EXTRA_PATH = [str(HOME / ".local/bin"), str(HOME / ".deno/bin"), "/usr/local/bin", "/usr/bin"]
@@ -108,7 +110,10 @@ def windows_saved_path():
 
 def search_path():
     saved = windows_saved_path() if WINDOWS else []
-    return os.pathsep.join([os.environ.get("PATH", "")] + EXTRA_PATH + saved)
+    # the bundled tools first: they're the versions Grab was built and tested
+    # with, and the copy of yt-dlp that keeps itself up to date
+    first = [str(BUNDLED_BIN)] if BUNDLED_BIN and BUNDLED_BIN.is_dir() else []
+    return os.pathsep.join(first + [os.environ.get("PATH", "")] + EXTRA_PATH + saved)
 
 
 def which(name):
@@ -253,7 +258,7 @@ def windows_pid_is_worker(pid):
         size = wintypes.DWORD(len(buf))
         if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
             name = os.path.basename(buf.value).lower()
-            return name.startswith("python") or name == os.path.basename(sys.executable).lower()
+            return name.startswith("python")
         return True
     finally:
         k32.CloseHandle(handle)
@@ -269,10 +274,7 @@ def worker_python():
 
 
 def spawn_worker(job):
-    if FROZEN:  # the exe is its own worker; DETACHED_PROCESS keeps it windowless
-        args = [sys.executable, "--worker", str(job_path(job["id"]))]
-    else:
-        args = [worker_python(), os.path.abspath(__file__), "--worker", str(job_path(job["id"]))]
+    args = [worker_python(), os.path.abspath(__file__), "--worker", str(job_path(job["id"]))]
     common = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     if not WINDOWS:
         subprocess.Popen(args, start_new_session=True, **common)
@@ -772,6 +774,36 @@ def cookie_error_hint(job, errs):
     return why + ' In Grab\'s settings, set "Use my browser login" to "This browser", then press Retry.'
 
 
+YTDLP_UPDATE_STAMP = STATE_DIR / "ytdlp-update"
+YTDLP_UPDATE_EVERY = 24 * 3600
+
+
+def maybe_update_ytdlp():
+    """Sites change and an old yt-dlp stops working (YouTube within weeks).
+    The copy Grab-Setup.exe ships has no package manager to update it, so
+    let it update itself, at most once a day. Runs after a download, so it
+    never holds one up. Copies from winget or a distro are left to those."""
+    exe = which("yt-dlp")
+    if not (BUNDLED_BIN and exe and Path(exe).resolve().parent == BUNDLED_BIN):
+        return
+    try:
+        if time.time() - YTDLP_UPDATE_STAMP.stat().st_mtime < YTDLP_UPDATE_EVERY:
+            return
+    except OSError:
+        pass  # never checked (setup removes the stamp, so a reinstall checks again)
+    try:
+        # stamp first: two downloads finishing together shouldn't both update
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        YTDLP_UPDATE_STAMP.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+        cmd = [exe, "-U"] + (["--force-ipv4"] if ipv6_broken("https://github.com/") else [])
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
+        log("yt-dlp -U: " + " | ".join(l for l in r.stdout.splitlines() if l.strip())[-300:])
+    except (OSError, subprocess.TimeoutExpired) as e:
+        # e.g. offline; tomorrow then
+        log(f"yt-dlp -U failed: {e!r}")
+
+
 def run_worker(path):
     path = Path(path)
     job = read_job(path)
@@ -882,8 +914,13 @@ def run_worker(path):
     if job["status"] == "done":
         # a paused or failed job keeps them, so Resume/Retry is still logged in
         remove_cookie_file(job["id"])
+    # this job has no worker any more, even while this process goes on to
+    # update yt-dlp: Cancel on a paused job must not wait for us
+    job["pid"] = None
     write_job(job, final=True)
     notify(job)
+    if job["kind"] == "video":
+        maybe_update_ytdlp()
     return 0
 
 
@@ -925,23 +962,7 @@ def notify(job):
     subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def unfreeze_children():
-    """grab_host.exe: start the tools as if launched from a plain prompt.
-
-    yt-dlp.exe is also a PyInstaller program, and would otherwise pick up our
-    bundle's settings and DLL folder and fail to start."""
-    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-    if WINDOWS:
-        import ctypes
-        ctypes.windll.kernel32.SetDllDirectoryW(None)
-
-
 if __name__ == "__main__":
-    if FROZEN:
-        unfreeze_children()
-    if len(sys.argv) >= 2 and sys.argv[1] == "--setup":
-        import grab_setup  # the installer's last step; see grab_setup.py
-        sys.exit(grab_setup.main(sys.argv[2:], sys.modules[__name__]))
     if len(sys.argv) == 3 and sys.argv[1] == "--worker":
         sys.exit(run_worker(sys.argv[2]))
     serve()

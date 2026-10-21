@@ -39,17 +39,16 @@ Otherwise, use whichever of these applies:
 1. Double-click it. Windows says **"Windows protected your PC"** because the
    program isn't signed (signing costs money every year): click
    **More info → Run anyway**.
-2. Leave **Install missing download tools with winget** ticked and click
-   **Install**. A black window shows the tools being installed (**yt-dlp,
-   ffmpeg, aria2, deno**; ones you already have are skipped) and ends with
-   **"Helper is working."** The first time, winget may ask you to accept its
-   terms: type `Y`.
-3. On the last page, leave **Open the extension folder** ticked and click
-   **Finish**. That folder is the one to pick in step 3.
+2. Click **Install**. The setup brings everything Grab uses (its own copy of
+   Python, plus **yt-dlp, ffmpeg, aria2, deno**), so it needs no internet and
+   no winget, and checks at the end that the helper works.
+3. On the last page, leave **Show the extension folder** ticked (and **Open
+   Chrome's extensions page**, if offered) and click **Finish**. That folder
+   is the one to pick in step 3.
 
-It needs no administrator rights and no Python. Everything goes into your own
-user folder (`%LOCALAPPDATA%\Grab`), and it shows up in **Settings → Apps**
-like any other program.
+It needs no administrator rights. Everything goes into your own user folder
+(`%LOCALAPPDATA%\Grab`), and it shows up in **Settings → Apps** like any other
+program. [WINDOWS-SETUP.md](WINDOWS-SETUP.md) is the step-by-step guide.
 
 **Or, from the zip: `install.cmd`**
 
@@ -57,8 +56,8 @@ like any other program.
 2. Double-click **`install.cmd`**.
    - If you see "Windows protected your PC", click **More info → Run anyway**.
      It's a plain text script, and you can open it in Notepad to read it first.
-   - It installs the tools through winget like the setup does, plus
-     **Python**, which the script version runs on.
+   - It installs the tools through winget (the setup brings its own),
+     plus **Python**, which the script version runs on.
 3. Wait for **"Helper is working."** in green. The window then shows the
    folder to use in step 3.
 
@@ -217,7 +216,9 @@ extensions page) and reload your open tabs. Firefox: load or install the new
 version again (see Firefox above).
 
 Keep yt-dlp current; sites change often and old versions stop working:
-- **Windows:** `winget upgrade yt-dlp.yt-dlp`
+- **Windows, installed with the setup:** nothing to do; its yt-dlp updates
+  itself once a day
+- **Windows, installed with `install.cmd`:** `winget upgrade yt-dlp.yt-dlp`
 - **Arch:** normal system updates
 - **Ubuntu, Fedora (official build):** `yt-dlp -U`
 
@@ -240,8 +241,9 @@ Keep yt-dlp current; sites change often and old versions stop working:
        (and the Brave, Chromium, Edge, Opera or Vivaldi equivalent), and in
        `~/.mozilla/native-messaging-hosts/` for Firefox
 
-The tools (yt-dlp, aria2, ffmpeg, deno, Python) stay installed; remove them
-with your package manager or `winget uninstall` if nothing else uses them.
+The setup's own tools go with it. Tools you installed yourself (with
+`install.cmd`, winget or a package manager) stay; remove them with your
+package manager or `winget uninstall` if nothing else uses them.
 
 ---
 

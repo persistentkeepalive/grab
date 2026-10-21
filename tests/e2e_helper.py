@@ -2,12 +2,14 @@
 """End-to-end test of an installed Grab helper, talking to it the way the
 browser does. Runs real downloads from a local test server.
 
-    python tests/e2e_helper.py                          # Windows: the installed grab_host.exe
+    python tests/e2e_helper.py                          # Windows: the installed grab_host.bat
     python tests/e2e_helper.py python3 host/grab_host.py   # any helper command line
 
 Needs aria2c, yt-dlp and ffmpeg where the helper can find them. Set
 GRAB_OUT_DIR (and on Linux XDG_STATE_HOME) to keep the test's files apart;
-it clears finished jobs from the helper's list when done.
+it clears finished jobs from the helper's list when done. With
+GRAB_TEST_SETUP set to a Grab-Setup.exe, it also re-installs Grab silently
+while a download runs, then checks that Retry finishes that download.
 """
 import hashlib
 import http.server
@@ -24,7 +26,7 @@ from pathlib import Path
 ORIGIN = "chrome-extension://jhjfefgonnnilmhedbifpgogjdeceebj/"
 BIG = random.Random(1).randbytes(40 * 1024 * 1024)
 SMALL = random.Random(2).randbytes(2 * 1024 * 1024)
-FILES = {"/big.bin": BIG, "/small.bin": SMALL, "/clip.mp4": SMALL}
+FILES = {"/big.bin": BIG, "/small.bin": SMALL, "/clip.mp4": SMALL, "/slow.bin": BIG}
 cookies_seen = []
 
 
@@ -52,10 +54,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(end - start + 1))
         self.end_headers()
         try:
-            # ~320 KB/s per connection, so a pause lands mid-download
+            # ~320 KB/s per connection, so a pause lands mid-download; slow.bin
+            # ~32 KB/s, so a re-install surely starts before it's done
+            delay = 0.5 if self.path == "/slow.bin" else 0.05
             for i in range(start, end + 1, 16384):
                 self.wfile.write(body[i:min(i + 16384, end + 1)])
-                time.sleep(0.05)
+                time.sleep(delay)
         except OSError:
             pass
 
@@ -73,7 +77,7 @@ class Server(http.server.ThreadingHTTPServer):
 def helper_cmd():
     if len(sys.argv) > 1:
         return sys.argv[1:]
-    return [str(Path(os.environ["LOCALAPPDATA"]) / "Grab" / "helper" / "grab_host.exe")]
+    return [str(Path(os.environ["LOCALAPPDATA"]) / "Grab" / "grab_host.bat")]
 
 
 def nm(msg):
@@ -155,6 +159,23 @@ def main():
     r = nm({"cmd": "start", "kind": "video", "url": base + "/clip.mp4", "page": base + "/", "title": "clip"})
     j = wait(r["id"], {"done", "error"}, timeout=120)
     check(j["status"] == "done" and j.get("file") and same_file(j["file"], SMALL), f"yt-dlp job done ({j.get('error')})")
+
+    # 5. a re-install (an update) while a download runs: setup has to close
+    # the helper's programs, and Retry carries on from the partial file
+    setup = os.environ.get("GRAB_TEST_SETUP")
+    if setup:
+        r = nm({"cmd": "start", "kind": "file", "url": base + "/slow.bin", "page": base + "/"})
+        jid = r["id"]
+        wait(jid, {"running"}, cond=lambda j: (j.get("percent") or 0) > 1)
+        rc = subprocess.run([setup, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                             "/LOG=" + str(Path(setup).with_name("reinstall.log"))], timeout=600).returncode
+        check(rc == 0, f"re-install during a download: exit code {rc}")
+        # the closed worker shows as an error once the helper notices it's gone
+        j = wait(jid, {"error", "paused", "cancelled", "done"}, timeout=90)
+        check(j["status"] != "done", f"setup stopped the running download (status {j['status']})")
+        check(nm({"cmd": "resume", "id": jid}).get("ok"), "retry accepted after the re-install")
+        j = wait(jid, {"done", "error"}, timeout=600)
+        check(j["status"] == "done" and same_file(j["file"], BIG), f"retried job done, 40 MB intact ({j.get('error')})")
 
     cleared = nm({"cmd": "clear"})
     check(cleared.get("ok"), f"clear: {cleared}")

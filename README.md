@@ -78,17 +78,21 @@ extension, click its reload button in `chrome://extensions`.
 
 ## Install on Windows
 
-**Setup program:** `Grab-Setup-<version>.exe` installs the helper as a
-compiled `grab_host.exe` (PyInstaller, so no Python needed) into
-`%LOCALAPPDATA%\Grab\helper\`, the extension into `...\Grab\extension`,
-writes the same HKCU registrations, then runs `grab_host.exe --setup`
-(`host/grab_setup.py`): manifests, winget for missing tools, self-test.
-Uninstalls from Settings → Apps.
+**Setup program:** `Grab-Setup-<version>.exe` (`windows/installer/`) brings
+everything: an embeddable Python in `%LOCALAPPDATA%\Grab\python\`, yt-dlp,
+aria2, ffmpeg and deno in `...\Grab\bin\` (found before any on PATH; the
+bundled yt-dlp updates itself at most once a day), the helper
+(`grab_host.py` started by `grab_host.bat`) and the extension. `register.py`
+writes the manifests and the same HKCU registrations, then the self-test
+runs. No internet or winget needed. Uninstalls from Settings → Apps, keeping
+`state\` (the download list). See [WINDOWS-SETUP.md](WINDOWS-SETUP.md).
 
-It's built by `.github/workflows/windows.yml` on GitHub's Windows machines,
-which also installs it, runs real downloads through it
-(`tests/e2e_helper.py`: cookies, pause/resume, cancel, yt-dlp), re-installs
-and uninstalls it. Every push that touches the code runs it; the `.exe` is
+`windows/installer/build.ps1` builds it: it downloads each tool at a pinned
+version and checks its SHA-256. `.github/workflows/windows.yml` runs it on
+GitHub's Windows machines, then installs the setup over the previous
+release, runs real downloads through it (`tests/e2e_helper.py`: cookies,
+pause/resume, cancel, yt-dlp, a re-install during a running download) and
+uninstalls it. Every push that touches the code runs it; the `.exe` is
 under the run's **Artifacts**. To publish a release, bump `version` in
 `extension/manifest.json`, then push a matching tag:
 `git tag v0.3.1 && git push origin v0.3.1`.
