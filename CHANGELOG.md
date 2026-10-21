@@ -39,6 +39,11 @@ What changed in each release of Grab. The newest is at the top.
   setup again, the next video download checks for an update.
 - On sites yt-dlp doesn't support, the quality buttons now use the detected
   stream instead of failing with *"Unsupported URL"*.
+- **Detected streams with signed links** no longer fail with *"HTTP Error
+  403: Forbidden"*. Grab now sends the player's own Origin, Referer and
+  User-Agent (some hosts tie the link to the User-Agent), and connects like
+  Chrome does (`--impersonate chrome`), since some hosts refuse anything that
+  doesn't look like a browser.
 - A download whose name is already taken in **Downloads\Grabbed** now says
   so, instead of aria2's *"exists, but a control file does not exist"*.
 

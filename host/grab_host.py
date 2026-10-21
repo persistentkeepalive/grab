@@ -333,6 +333,24 @@ def valid_torrent(u):
     return bool(valid_url(u))
 
 
+# request headers a detected stream may carry over from its player (signed
+# stream links are often refused without them); nothing else is let through
+STREAM_HEADERS = {"referer": "Referer", "origin": "Origin", "user-agent": "User-Agent"}
+
+
+def stream_headers(h):
+    """The allowed headers from a start request, with valid values only."""
+    if not isinstance(h, dict):
+        return {}
+    out = {}
+    for name, value in h.items():
+        canon = STREAM_HEADERS.get(str(name).lower())
+        if canon and isinstance(value, str) and value and len(value) < 2048 \
+                and not any(c in value for c in "\r\n\0"):
+            out[canon] = value
+    return out
+
+
 def torrent_title(url):
     """A name to show until aria2 reports the file: the magnet's dn=, or the .torrent's file name."""
     if url.lower().startswith("magnet:"):
@@ -394,6 +412,7 @@ def cmd_start(msg):
         "quality": quality,
         "cookies": cookies,
         "stream": bool(msg.get("stream")),
+        "headers": stream_headers(msg.get("headers")) if kind == "video" else {},
         "status": "queued",
         "percent": None,
         "speed": "",
@@ -701,9 +720,30 @@ def ytdlp_cmd(job):
             cmd += ["--cookies", str(cookie_path(job["id"]))]
     elif job.get("cookies"):
         cmd += ["--cookies-from-browser", job["cookies"]]
-    if job.get("page") and job["page"] != job["url"]:
+    headers = job.get("headers") or {}
+    # the Referer the player really sent beats the page's address
+    if "Referer" not in headers and job.get("page") and job["page"] != job["url"]:
         cmd += ["--referer", job["page"]]
+    for name, value in headers.items():
+        cmd += ["--add-header", f"{name}:{value}"]
+    # a detected stream: some hosts also refuse connections that don't look
+    # like a browser's at the TLS level, even with the right headers
+    if headers and can_impersonate():
+        cmd += ["--impersonate", "chrome"]
     return cmd + ["--", job["url"]]
+
+
+def can_impersonate():
+    """Whether this yt-dlp can look like Chrome on the wire (it needs curl_cffi,
+    which the official builds and Grab-Setup's copy have; distro packages may not)."""
+    try:
+        r = subprocess.run([which("yt-dlp"), "--list-impersonate-targets"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                           errors="replace", timeout=60, creationflags=NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return any(l.lstrip().lower().startswith("chrome") and "unavailable" not in l.lower()
+               for l in r.stdout.splitlines())
 
 
 def aria2_cmd(job):

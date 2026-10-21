@@ -31,8 +31,12 @@ from pathlib import Path
 ORIGIN = "chrome-extension://jhjfefgonnnilmhedbifpgogjdeceebj/"
 BIG = random.Random(1).randbytes(40 * 1024 * 1024)
 SMALL = random.Random(2).randbytes(2 * 1024 * 1024)
-FILES = {"/big.bin": BIG, "/small.bin": SMALL, "/clip.mp4": SMALL, "/slow.bin": BIG}
+FILES = {"/big.bin": BIG, "/small.bin": SMALL, "/clip.mp4": SMALL, "/slow.bin": BIG, "/guarded.mp4": SMALL}
 cookies_seen = []
+# what a signed-stream host checks: refused (403) unless the request carries
+# the player's own headers
+PLAYER = {"Origin": "https://player.example", "Referer": "https://player.example/",
+          "User-Agent": "GrabTestBrowser/1.0"}
 
 
 # ---------- a tiny local swarm: tracker (in the test server) + one aria2 seeder ----------
@@ -109,6 +113,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = FILES.get(self.path)
         if body is None:
             self.send_error(404)
+            return
+        if self.path == "/guarded.mp4" and any(self.headers.get(k) != v for k, v in PLAYER.items()):
+            self.send_error(403)
             return
         cookies_seen.append((self.path, self.headers.get("Cookie")))
         start, end = 0, len(body) - 1
@@ -232,6 +239,21 @@ def main():
     r = nm({"cmd": "start", "kind": "video", "url": base + "/clip.mp4", "page": base + "/", "title": "clip"})
     j = wait(r["id"], {"done", "error"}, timeout=120)
     check(j["status"] == "done" and j.get("file") and same_file(j["file"], SMALL), f"yt-dlp job done ({j.get('error')})")
+
+    # 4b. a detected stream whose host checks the player's headers
+    stream = {"cmd": "start", "kind": "video", "url": base + "/guarded.mp4", "page": "https://player.example/e/abc",
+              "title": "guarded", "stream": True}
+    r = nm({**stream, "headers": {**PLAYER, "Cookie": "not-passed", "X-Evil": "no"}})
+    j = wait(r["id"], {"done", "error"}, timeout=120)
+    check(j["status"] == "done" and same_file(j["file"], SMALL), f"stream with the player's headers downloads ({j.get('error')})")
+    check(set(j.get("headers") or {}) == set(PLAYER), f"only Origin, Referer, User-Agent kept: {j.get('headers')}")
+    r = nm(stream)
+    j = wait(r["id"], {"done", "error"}, timeout=120)
+    check(j["status"] == "error" and "403" in (j.get("error") or ""), f"same stream without them is refused ({j.get('error')})")
+    # a value that would add a header line of its own is dropped, not sent
+    r = nm({**stream, "headers": {**PLAYER, "Origin": "https://player.example\r\nX-Evil: 1"}})
+    j = wait(r["id"], {"done", "error"}, timeout=120)
+    check("Origin" not in (j.get("headers") or {}) and j["status"] == "error", f"header with a line break dropped ({j.get('headers')})")
 
     # 5. a re-install (an update) while a download runs: setup has to close
     # the helper's programs, and Retry carries on from the partial file

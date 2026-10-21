@@ -136,12 +136,20 @@ async function loginFields(settings, urls, tabId) {
 
 async function startVideo({ url, page, title, quality, stream }, tabId) {
   const settings = await getSettings();
+  // a detected stream goes with the headers its player sent (looked up here,
+  // not taken from the message, so a page can't choose them)
+  let headers;
+  if (stream && tabId != null) {
+    const found = (await getStreams(tabId)).find((s) => s.url === url);
+    if (found && found.headers) headers = found.headers;
+  }
   const res = await native({
     cmd: 'start', kind: 'video', url, page, title,
     quality: quality || 'best',
     ...(await loginFields(settings, [url, page], tabId)),
     // a sniffed playlist/file has no useful title of its own; name it after the page
     stream: !!stream,
+    ...(headers ? { headers } : {}),
   });
   if (res && res.ok) flashBadge('↓', '#2563eb');
   return res;
@@ -550,7 +558,31 @@ async function record(tabId, entry) {
   });
 }
 
+// Signed stream links (token in the URL) are often refused unless the request
+// also looks like the player's: same Origin, Referer and User-Agent (some
+// hosts tie the token to the User-Agent). Remember what the browser sent for
+// each request, so a detected stream can hand those to yt-dlp. Cookies stay
+// with the login setting, not here.
+const SENT_HEADERS = ['referer', 'origin', 'user-agent'];
+const sentHeaders = new Map(); // requestId -> { Referer, Origin, User-Agent }
+
+function onSend(details) {
+  if (details.tabId < 0 || details.method !== 'GET') return;
+  const h = {};
+  for (const { name, value } of details.requestHeaders || []) {
+    const lower = name.toLowerCase();
+    if (SENT_HEADERS.includes(lower) && value) {
+      h[lower === 'user-agent' ? 'User-Agent' : lower[0].toUpperCase() + lower.slice(1)] = value;
+    }
+  }
+  sentHeaders.set(details.requestId, h);
+  // requests that fail before any response never reach onHeaders; keep it small
+  if (sentHeaders.size > 300) sentHeaders.delete(sentHeaders.keys().next().value);
+}
+
 async function onHeaders(details) {
+  const sent = sentHeaders.get(details.requestId);
+  sentHeaders.delete(details.requestId);
   if (details.tabId < 0 || details.method !== 'GET' || details.statusCode >= 400) return;
   const url = details.url;
   if (!/^https?:/.test(url)) return;
@@ -580,14 +612,20 @@ async function onHeaders(details) {
     entry = { kind: 'direct', url, mime: type, bytes: totalBytes(details.responseHeaders), children: [] };
   }
   entry.page = details.documentUrl || tab.url;
+  entry.headers = sent || {};
   entry.seen = Date.now();
   entry.label = labelFor(entry);
   await record(details.tabId, entry);
 }
 
+const SNIFF_FILTER = { urls: ['http://*/*', 'https://*/*'], types: ['xmlhttprequest', 'media', 'other'] };
+// Chrome hides Referer and Origin from listeners without 'extraHeaders';
+// Firefox shows them anyway and doesn't know that option
+ext.webRequest.onSendHeaders.addListener(onSend, SNIFF_FILTER,
+  IS_FIREFOX ? ['requestHeaders'] : ['requestHeaders', 'extraHeaders']);
 ext.webRequest.onHeadersReceived.addListener(
   (d) => { onHeaders(d).catch(() => {}); },
-  { urls: ['http://*/*', 'https://*/*'], types: ['xmlhttprequest', 'media', 'other'] },
+  SNIFF_FILTER,
   ['responseHeaders'],
 );
 
