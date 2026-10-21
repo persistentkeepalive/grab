@@ -1,23 +1,35 @@
-# Builds Grab-Setup-<version>.exe on Windows, installs it, runs real downloads
-# through the installed helper, and uninstalls it again.
-# A pushed tag vX.Y.Z (matching extension/manifest.json) also publishes the
-# setup as a GitHub release.
-name: Windows setup
+# Builds Grab-Setup-<version>.exe on Windows, installs it over the previous
+# release, runs real downloads through the installed helper (with a re-install
+# in the middle of one), and uninstalls it again. On Linux, packs
+# grab-<version>-linux.tar.gz, installs from it and runs the same downloads
+# through the helper there.
+# A pushed tag vX.Y.Z (matching extension/manifest.json) also publishes both
+# as a GitHub release.
+name: Build and test
 
 on:
   push:
     branches: ['**']
     tags: ['v*']
-    paths: ['host/**', 'extension/**', 'firefox/**', 'windows/**', 'tests/**', '.github/workflows/windows.yml']
+    paths: ['host/**', 'extension/**', 'firefox/**', 'windows/**', 'tests/**', 'install.sh',
+            'INSTALL.md', 'WINDOWS-SETUP.md', 'CHANGELOG.md', '.github/workflows/windows.yml']
+  # no pull_request trigger: a PR's branch is already built on push, and
+  # Windows minutes count double on a private repo
   workflow_dispatch:
 
 permissions:
   contents: write
 
+env:
+  # the last release made by the earlier PyInstaller setup; this one must upgrade it
+  PREVIOUS_SETUP: Grab-Setup-0.3.0.exe
+  PREVIOUS_TAG: v0.3.0
+  PREVIOUS_SHA256: 273f0e19466fd99d5f4196f090baeb65dba41281527a2420385258d06735e90a
+
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         shell: pwsh
@@ -37,77 +49,101 @@ jobs:
           }
           "version=$v" >> $env:GITHUB_OUTPUT
 
-      - name: Build grab_host.exe
-        run: |
-          python -m pip install --disable-pip-version-check pyinstaller==6.11.1
-          # onedir, not onefile: the browser starts the helper about once a
-          # second while the popup is open, and onefile unpacks itself each time
-          python -m PyInstaller --noconfirm --clean --onedir --console --name grab_host `
-            --icon windows/grab.ico --paths host --hidden-import grab_setup `
-            --distpath dist --workpath build host/grab_host.py
-          python firefox/make_firefox.py extension dist/extension-firefox
-
       - name: Build Grab-Setup.exe
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y; if ($LASTEXITCODE) { exit 1 } }
-          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" windows/grab.iss
+          # Windows PowerShell 5.1, as people building it by hand run it
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows\installer\build.ps1
           if ($LASTEXITCODE) { exit 1 }
 
-      - name: Install the download tools for the test
+      - name: Install the previous release (the upgrade starts from it)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          choco install aria2 ffmpeg yt-dlp --no-progress -y
+          gh release download $env:PREVIOUS_TAG --pattern $env:PREVIOUS_SETUP --dir $env:RUNNER_TEMP
           if ($LASTEXITCODE) { exit 1 }
+          $old = Join-Path $env:RUNNER_TEMP $env:PREVIOUS_SETUP
+          if ((Get-FileHash $old -Algorithm SHA256).Hash.ToLower() -ne $env:PREVIOUS_SHA256) { throw "$old checksum mismatch" }
+          # /TASKS="": no winget; its own self-test then fails on the missing tools, which is fine here
+          $p = Start-Process $old -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=""' -Wait -PassThru
+          if ($p.ExitCode) { throw "previous setup exit code $($p.ExitCode)" }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Grab\helper\grab_host.exe")) { throw 'previous release did not install' }
 
-      - name: Install silently
+      - name: Install silently over it
         run: |
           $setup = "dist/Grab-Setup-${{ steps.version.outputs.version }}.exe"
-          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=""', '/LOG=setup.log' -Wait -PassThru
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=setup.log' -Wait -PassThru
           Get-Content setup.log -Tail 25
+          # non-zero also when registering the helper or its self-test failed
           if ($p.ExitCode) { throw "setup exit code $($p.ExitCode)" }
           $app = "$env:LOCALAPPDATA\Grab"
-          foreach ($f in 'helper\grab_host.exe', 'extension\manifest.json', 'extension-firefox\manifest.json', 'local.grab.json', 'local.grab.firefox.json') {
+          foreach ($f in 'grab_host.bat', 'grab_host.py', 'python\python.exe', 'python\pythonw.exe',
+                         'bin\yt-dlp.exe', 'bin\aria2c.exe', 'bin\ffmpeg.exe', 'bin\ffprobe.exe', 'bin\deno.exe',
+                         'extension\manifest.json', 'extension-firefox\manifest.json', 'local.grab.json', 'local.grab.firefox.json') {
             if (-not (Test-Path "$app\$f")) { throw "missing after install: $f" }
           }
+          if (Test-Path "$app\helper") { throw "the previous release's helper\ is still there" }
           $m = Get-Content "$app\local.grab.json" -Raw | ConvertFrom-Json
-          if ($m.path -ne "$app\helper\grab_host.exe") { throw "manifest path is $($m.path)" }
+          if ($m.path -ne "$app\grab_host.bat") { throw "manifest path is $($m.path)" }
           foreach ($k in 'Google\Chrome', 'Microsoft\Edge', 'BraveSoftware\Brave-Browser', 'Chromium', 'Mozilla') {
             $v = (Get-Item "HKCU:\Software\$k\NativeMessagingHosts\local.grab").GetValue('')
             if (-not (Test-Path $v)) { throw "registry $k points at missing $v" }
             "registry $k -> $v"
           }
+          $entries = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
+            Where-Object { $_.GetValue('DisplayName') -eq 'Grab' })
+          if ($entries.Count -ne 1) { throw "$($entries.Count) 'Grab' entries in Apps, wanted 1: $($entries.PSChildName -join ', ')" }
+          # one uninstaller that knows both installs, not a second unins001.exe
+          $unins = @(Get-ChildItem "$app\unins*.exe" | ForEach-Object Name)
+          if ($unins.Count -ne 1) { throw "uninstallers in the app folder: $($unins -join ', ')" }
+          "uninstaller: $unins; Apps runs $($entries[0].GetValue('UninstallString'))"
 
       - name: Self-test (as the setup runs it)
         run: |
-          & "$env:LOCALAPPDATA\Grab\helper\grab_host.exe" --setup --no-tools --no-pause
+          $app = "$env:LOCALAPPDATA\Grab"
+          & "$app\python\python.exe" -I "$app\selftest.py" "$app\grab_host.bat"
           if ($LASTEXITCODE) { throw "self-test exit code $LASTEXITCODE" }
 
-      - name: Real downloads through the installed helper
+      - name: Real downloads through the installed helper, with a re-install during one
         env:
           GRAB_OUT_DIR: ${{ runner.temp }}\grab-out
+          GRAB_TEST_SETUP: ${{ github.workspace }}\dist\Grab-Setup-${{ steps.version.outputs.version }}.exe
         run: |
           python tests/e2e_helper.py
-          if ($LASTEXITCODE) { Get-Content "$env:LOCALAPPDATA\Grab\state\host.log" -Tail 40; exit 1 }
-
-      - name: Install again over the top (how updates work)
-        run: |
-          $p = Start-Process "dist/Grab-Setup-${{ steps.version.outputs.version }}.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=""' -Wait -PassThru
-          if ($p.ExitCode) { throw "re-install exit code $($p.ExitCode)" }
-          & "$env:LOCALAPPDATA\Grab\helper\grab_host.exe" --setup --no-tools --no-pause
-          if ($LASTEXITCODE) { throw "self-test after re-install: exit code $LASTEXITCODE" }
+          if ($LASTEXITCODE) {
+            Get-Content "$env:LOCALAPPDATA\Grab\state\host.log" -Tail 40
+            if (Test-Path dist\reinstall.log) { Get-Content dist\reinstall.log -Tail 40 }
+            exit 1
+          }
 
       - name: Uninstall silently
         run: |
           $app = "$env:LOCALAPPDATA\Grab"
-          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
-          # the uninstaller hands over to a temporary copy of itself; wait for it
-          for ($i = 0; $i -lt 60 -and (Test-Path "$app\helper"); $i++) { Start-Sleep 1 }
-          foreach ($f in 'helper', 'extension', 'local.grab.json') {
-            if (Test-Path "$app\$f") { throw "still there after uninstall: $f" }
-          }
-          if (Test-Path 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\local.grab') { throw 'registry key left behind' }
+          # a finished video download may still be updating yt-dlp; let it finish
+          for ($i = 0; $i -lt 150 -and (Get-Process | Where-Object { $_.Path -like "$app\*" }); $i++) { Start-Sleep 1 }
+          'still running from the app folder:'
+          Get-Process | Where-Object { $_.Path -like "$app\*" } | ForEach-Object { "  $($_.Id) $($_.Path)" }
+          $log = Join-Path $env:RUNNER_TEMP 'uninstall.log'
+          # the uninstaller Settings > Apps runs
+          $entry = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
+            Where-Object { $_.GetValue('DisplayName') -eq 'Grab' } | Select-Object -First 1
+          $uninstaller = $entry.GetValue('UninstallString').Trim('"')
+          "running $uninstaller"
+          Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log" -Wait
+          # the uninstaller hands over to a temporary copy of itself (_iu*.tmp); wait for that
+          for ($i = 0; $i -lt 180 -and (Get-Process | Where-Object { $_.ProcessName -like '_iu*' -or $_.ProcessName -like 'unins*' }); $i++) { Start-Sleep 1 }
           'left after uninstall:'
           Get-ChildItem $app -Recurse -Depth 1 | ForEach-Object { '  ' + $_.FullName.Substring($app.Length) }
+          $left = @('python', 'bin', 'extension', 'extension-firefox', 'licenses', 'grab_host.bat', 'grab_host.py', 'local.grab.json', 'unins000.exe', 'unins001.exe') |
+            Where-Object { Test-Path "$app\$_" }
+          if ($left) {
+            if (Test-Path $log) { Get-Content $log -Tail 60 }
+            throw "still there after uninstall: $($left -join ', ')"
+          }
+          foreach ($k in 'Google\Chrome', 'Microsoft\Edge', 'BraveSoftware\Brave-Browser', 'Chromium', 'Mozilla') {
+            if (Test-Path "HKCU:\Software\$k\NativeMessagingHosts\local.grab") { throw "registry key left behind: $k" }
+          }
           if (-not (Test-Path "$app\state\jobs")) { throw 'uninstall removed the download list (state\jobs)' }
           'uninstalled; state\ kept'
 
@@ -116,8 +152,84 @@ jobs:
           name: Grab-Setup-${{ steps.version.outputs.version }}
           path: dist/Grab-Setup-*.exe
 
-      - name: Publish release
-        if: github.ref_type == 'tag'
+  # the Linux download, and the helper tested on Linux
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        run: echo "version=$(python3 -c 'import json; print(json.load(open("extension/manifest.json"))["version"])')" >> "$GITHUB_OUTPUT"
+
+      - name: Pack grab-<version>-linux.tar.gz
+        env:
+          V: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          # git archive: exactly what's committed, with install.sh's exec bit
+          git archive --format=tar.gz --prefix="grab-$V/" -o "dist/grab-$V-linux.tar.gz" HEAD \
+            extension firefox host/grab_host.py host/selftest.py install.sh README.md INSTALL.md CHANGELOG.md ISSUES.md
+          tar -tzvf "dist/grab-$V-linux.tar.gz" | grep -E ' grab-[^/]+/install.sh$' | grep -q '^-rwx' || { echo 'install.sh lost its exec bit'; exit 1; }
+          ls -l dist
+
+      - name: Install from the tarball, as a user would
+        env:
+          V: ${{ steps.version.outputs.version }}
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq aria2 ffmpeg
+          # with curl_cffi, like the standalone build INSTALL.md recommends
+          python3 -m pip install -q --user "yt-dlp[default,curl-cffi]"
+          yt-dlp --list-impersonate-targets | grep -i '^chrome' | grep -vqi unavailable
+          tar -xzf "dist/grab-$V-linux.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/grab-$V"
+          ./install.sh --chrome --firefox
+          test -x "$HOME/.local/share/grab/grab_host.py"
+          grep -q "$HOME/.local/share/grab/grab_host.py" "$HOME/.config/google-chrome/NativeMessagingHosts/local.grab.json"
+          grep -q 'grab@local.grab' "$HOME/.mozilla/native-messaging-hosts/local.grab.json"
+          python3 "$HOME/.local/share/grab/selftest.py" "$HOME/.local/share/grab/grab_host.py"
+
+      - name: Real downloads through the Linux helper
+        env:
+          GRAB_OUT_DIR: ${{ runner.temp }}/grab-out
+          XDG_STATE_HOME: ${{ runner.temp }}/state
+        run: python3 tests/e2e_helper.py python3 "$HOME/.local/share/grab/grab_host.py"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grab-${{ steps.version.outputs.version }}-linux
+          path: dist/*
+
+  # a tag vX.Y.Z: one release with the Windows setup and the Linux package
+  release:
+    if: github.ref_type == 'tag'
+    needs: [build, packages]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME (Get-Item dist/Grab-Setup-*.exe).FullName --title "Grab $env:GITHUB_REF_NAME" --generate-notes
+          TAG: ${{ github.ref_name }}
+        run: |
+          v="${TAG#v}"
+          # this version's section of CHANGELOG.md, then what each file is for
+          awk -v v="$v" '/^## /{p = index($0, "## " v " ") == 1; next} p' CHANGELOG.md > notes.md
+          cat >> notes.md <<EOF
+
+          ## Downloads
+
+          | File | For |
+          |---|---|
+          | **Grab-Setup-$v.exe** | Windows 10/11. Everything included; no admin rights. See WINDOWS-SETUP.md. |
+          | **grab-$v-linux.tar.gz** | Linux: unpack somewhere permanent, run \`./install.sh\`. See INSTALL.md. |
+
+          Then add the extension to your browser (INSTALL.md, step 3).
+          EOF
+          ls -l dist
+          gh release create "$TAG" dist/* --title "Grab $TAG" --notes-file notes.md

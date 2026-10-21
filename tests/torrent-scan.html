@@ -1,0 +1,52 @@
+<!doctype html>
+<!-- Test page for extension/torrent-scan.js. Open it in a browser: it runs
+     the scanner on the sample markup below and prints PASS/FAIL lines. -->
+<html>
+<head><meta charset="utf-8"><title>torrent-scan test</title></head>
+<body>
+<div id="sample">
+  <!-- a results table: name link, size, magnet and .torrent in one row -->
+  <table>
+    <tr><td><a href="/t/1">Ubuntu 24.04 Desktop amd64</a></td><td>5.7 GB</td>
+        <td><a href="magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&amp;dn=ubuntu-24.04-desktop-amd64.iso" title="Magnet link">M</a></td>
+        <td><a href="/dl/ubuntu.torrent">.torrent</a></td></tr>
+    <tr><td><a href="/t/2">Debian 12 netinst</a></td><td>631 MiB</td>
+        <td><a href="magnet:?xt=urn:btih:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&amp;dn=debian-12.iso">Magnet</a></td></tr>
+  </table>
+  <!-- cards with a generic "Download" button -->
+  <article class="item"><h3><a href="/p/3">Big Buck Bunny 1080p</a></h3><span>276.1 MB</span>
+    <a href="https://files.example.org/bbb_1080p.torrent">Download</a></article>
+  <!-- the same magnet again (different case), and a magnet with no hash -->
+  <p><a href="magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&amp;dn=dup">dup</a>
+     <a href="magnet:?dn=no-hash-here">broken</a></p>
+  <!-- a magnet outside any link -->
+  <button data-copy="magnet:?xt=urn:btih:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC&amp;dn=Sintel%202010">Copy magnet</button>
+  <!-- not torrents -->
+  <a href="/about">About</a> <a href="https://example.org/torrent-guide">guide</a> <a href="javascript:void 0">js</a>
+</div>
+<pre id="out"></pre>
+<script src="../extension/torrent-scan.js"></script>
+<script>
+  const out = document.getElementById('out');
+  const found = grabFindTorrents(document, 'https://tracker.example.com/search?q=x');
+  let failures = 0;
+  const check = (cond, what) => { out.textContent += `${cond ? 'PASS' : 'FAIL'} ${what}\n`; failures += !cond; };
+  const by = (s) => found.find((t) => t.name.includes(s));
+  check(found.length === 4, `4 torrents found: ${found.map((t) => `${t.name} [${t.size}]`).join(' | ')}`);
+  check(by('Ubuntu 24.04 Desktop') && by('Ubuntu').kind === 'magnet' && by('Ubuntu').size === '5.7 GB', 'row with magnet + .torrent: one entry, the magnet, named from the row, with its size');
+  check(!found.some((t) => t.url.endsWith('/dl/ubuntu.torrent')), 'the .torrent next to that magnet is not listed twice');
+  check(by('Debian 12 netinst') && by('Debian').size === '631 MiB', 'generic "Magnet" link named from its row');
+  const bbb = found.find((t) => t.url === 'https://files.example.org/bbb_1080p.torrent');
+  check(bbb && bbb.kind === 'file' && bbb.name === 'Big Buck Bunny 1080p' && bbb.size === '276.1 MB', `"Download" .torrent named from its card: ${bbb && bbb.name}`);
+  check(found.some((t) => t.name === 'Sintel 2010'), 'magnet outside a link found, named from dn=');
+  check(!found.some((t) => /no-hash/.test(t.url)), 'magnet without a hash ignored');
+  check(found.filter((t) => /aaaaaaaa/i.test(t.url)).length === 1, 'same hash in different case listed once');
+  // a fetched page (the popup's path) parses the same way
+  const doc = new DOMParser().parseFromString(document.getElementById('sample').outerHTML, 'text/html');
+  const parsed = grabFindTorrents(doc, 'https://tracker.example.com/');
+  check(JSON.stringify(parsed.map((t) => [t.name, t.size])) === JSON.stringify(found.map((t) => [t.name, t.size])), 'parsed HTML gives the same result');
+  out.textContent += `\n${failures} failure(s)\n`;
+  document.title = failures ? 'FAIL' : 'PASS';
+</script>
+</body>
+</html>

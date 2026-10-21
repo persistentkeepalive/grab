@@ -82,6 +82,11 @@
   }
 
   ext.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    // the popup's "Find torrents on this tab": the page as it is now
+    if (msg && msg.cmd === 'findTorrents') {
+      sendResponse({ ok: true, torrents: globalThis.grabFindTorrents(document, location.href), title: document.title });
+      return;
+    }
     if (msg && msg.cmd === 'context') {
       const t = lastContextTarget;
       const img = t && t.closest && t.closest('img');
@@ -334,7 +339,11 @@
       menu.classList.remove('open');
       busy = true;
       label.textContent = 'Sending…';
-      const v = stream ? { url: stream.url, page: location.href, stream: true } : resolveVideo(current);
+      let v = resolveVideo(current);
+      // on a site yt-dlp doesn't know, the page link only gets "Unsupported
+      // URL"; a quality button then uses the newest detected stream instead
+      if (!stream && v.fallback) stream = streams.find((s) => !s.drm);
+      if (stream) v = { url: stream.url, page: location.href, stream: true };
       let res;
       try {
         res = await ext.runtime.sendMessage({ cmd: 'grabVideo', ...v, title: document.title, quality });

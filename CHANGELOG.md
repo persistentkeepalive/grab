@@ -1,0 +1,95 @@
+# Changelog
+
+What changed in each release of Grab. The newest is at the top.
+
+## 0.4.0 (2026-10-21)
+
+### Windows setup
+- **`Grab-Setup.exe` now brings everything.** It ships its own copy of
+  Python plus yt-dlp, aria2, ffmpeg and deno, so setup needs no internet and
+  no winget. The tools go in `%LOCALAPPDATA%\Grab\bin\`, and Grab uses them
+  before any other copies on the PC.
+- **Looks like a standard installer**, with a Start menu folder (activation
+  guide, extension folder, uninstall). The last page explains the one-time
+  *Load unpacked* step and can open Chrome's, Edge's or Brave's extensions
+  page.
+- **Upgrades 0.3.0 in place.** There's still one "Grab" in Settings → Apps,
+  and the download list is kept. The old `helper\` folder is removed.
+- **Updating while a download runs:** setup closes Grab's programs. Press
+  **Retry** on that download afterwards and it carries on from where it was.
+- **Uninstalling keeps the download list** (`%LOCALAPPDATA%\Grab\state`).
+  Downloaded files are never touched.
+- If setup can't register the helper with the browsers, the last page says
+  so, and a silent install returns a non-zero exit code.
+- New guide: [WINDOWS-SETUP.md](WINDOWS-SETUP.md).
+
+### Torrents
+- **Download torrents:** right-click a magnet or `.torrent` link → **Download
+  torrent**, or paste one into the popup (**Add a torrent or magnet link**).
+  Progress, pause, resume and cancel work as for other downloads.
+- **Find the torrents on a page:** paste a page's link into **Torrents** in
+  the popup, or open the page and press **Find torrents on this tab**. Grab
+  lists its magnet and `.torrent` links with their names and sizes; tick the
+  ones you want and press **Download selected**.
+- **Torrents start reliably, and sooner.** A magnet whose trackers had died,
+  or that named none, used to find no one and fail after 10 minutes: aria2's
+  DHT had no way in. Grab now gives it DHT entry points (IPv4 and IPv6) and
+  adds a list of public trackers, refreshed daily, to every torrent. It also
+  connects to up to 200 peers and starts writing data at once. Measured: a
+  hash-only magnet went from never starting to 7 MiB/s; a healthy torrent
+  started in 6 s instead of 16 s.
+- Grab **stops sharing as soon as a torrent is downloaded** (no seeding
+  afterwards), and gives up when no one has sent anything for 10 minutes.
+- Fixed: **Download link (fast)** on a `.torrent` link started the torrent
+  itself, and kept uploading after it finished. It now just saves the
+  `.torrent` file.
+
+### Downloads
+- The yt-dlp that comes with the setup **updates itself**, at most once a day,
+  after a download finishes so it never holds one up. After you install the
+  setup again, the next video download checks for an update.
+- On sites yt-dlp doesn't support, the quality buttons now use the detected
+  stream instead of failing with *"Unsupported URL"*.
+- **Detected streams with signed links** no longer fail with *"HTTP Error
+  403: Forbidden"*. Grab now sends the player's own Origin, Referer and
+  User-Agent (some hosts tie the link to the User-Agent), and connects like
+  Chrome does (`--impersonate chrome`), since some hosts refuse anything that
+  doesn't look like a browser.
+- A download whose name is already taken in **Downloads\Grabbed** now says
+  so, instead of aria2's *"exists, but a control file does not exist"*.
+
+### For maintainers
+- `windows/installer/build.ps1` builds the setup. It downloads each tool at a
+  pinned version and checks its SHA-256. ffmpeg is the gyan.dev 9.0.2 release
+  build.
+- The PyInstaller helper (`grab_host.exe`, `host/grab_setup.py`,
+  `windows/grab.iss`) is gone. The browser starts `grab_host.bat`, which runs
+  `grab_host.py` with the bundled Python.
+- CI installs the new setup over the 0.3.0 release, runs real downloads
+  through it, re-installs during a running download, and checks the
+  uninstall.
+
+## 0.3.0 (2026-10-20)
+
+The first release.
+
+- **Download button on videos**, with a quality menu and *Audio only (MP3)*;
+  downloads through yt-dlp. Streams detected on unknown sites (HLS/DASH)
+  are listed too, and DRM-protected ones are marked instead of tried.
+- **Right-click menu:** save the full-size image, download a link fast (16
+  connections through aria2), download the video on a page or behind a link.
+- **Popup** with progress, pause, resume, cancel, retry, and open file or
+  folder.
+- **"Use my browser login → This browser":** the browser hands the site's
+  cookies to the helper for one download, for private, members-only or
+  age-restricted videos. This fixes *"Could not copy Chrome cookie database"*
+  on Windows.
+- **Browsers:** Chrome, Edge, Brave, Opera, Vivaldi, Chromium and Firefox
+  128 or newer.
+- **Windows setup program** (`Grab-Setup.exe`, PyInstaller-based, tools
+  through winget) and a script install (`windows\install.cmd`). On Linux,
+  `install.sh` handles Arch, Ubuntu and Fedora.
+- Falls back to IPv4 when IPv6 doesn't answer, which used to hang on
+  *"Fetching video info…"*.
+- [ISSUES.md](ISSUES.md) lists the problems found so far, with their causes
+  and fixes.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Talk to an installed Grab helper the way Chrome does and print its answer.
 
-    python selftest.py <path to grab_host.bat | grab_host.py | grab_host.exe>
+    python selftest.py <path to grab_host.bat | grab_host.py>
 
 Exit code 0 when the helper answered and found yt-dlp, aria2 and ffmpeg.
 """

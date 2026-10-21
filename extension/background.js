@@ -111,8 +111,11 @@ async function cookiesFor(urls, tabId) {
   if (IS_FIREFOX) query.firstPartyDomain = null;
   const found = new Map();
   for (const href of urls) {
+    // a magnet: link has no host; an empty domain would match every cookie
+    if (!/^https?:/i.test(href)) continue;
     let host;
     try { host = new URL(href).hostname; } catch { continue; }
+    if (!host) continue;
     for (const q of [{ url: href }, { domain: siteDomain(host) }]) {
       let list = [];
       try { list = await ext.cookies.getAll({ ...query, ...q }); } catch { /* skip */ }
@@ -133,12 +136,20 @@ async function loginFields(settings, urls, tabId) {
 
 async function startVideo({ url, page, title, quality, stream }, tabId) {
   const settings = await getSettings();
+  // a detected stream goes with the headers its player sent (looked up here,
+  // not taken from the message, so a page can't choose them)
+  let headers;
+  if (stream && tabId != null) {
+    const found = (await getStreams(tabId)).find((s) => s.url === url);
+    if (found && found.headers) headers = found.headers;
+  }
   const res = await native({
     cmd: 'start', kind: 'video', url, page, title,
     quality: quality || 'best',
     ...(await loginFields(settings, [url, page], tabId)),
     // a sniffed playlist/file has no useful title of its own; name it after the page
     stream: !!stream,
+    ...(headers ? { headers } : {}),
   });
   if (res && res.ok) flashBadge('↓', '#2563eb');
   return res;
@@ -149,6 +160,16 @@ async function startFile({ url, page }, tabId) {
   // aria2 can only use cookies handed over in a file, not a browser's own
   const login = settings.cookies === 'this' ? await loginFields(settings, [url, page], tabId) : {};
   const res = await native({ cmd: 'start', kind: 'file', url, page, ...login });
+  if (res && res.ok) flashBadge('↓', '#2563eb');
+  return res;
+}
+
+// a magnet link, or a link to a .torrent file; cookies only for the latter
+async function startTorrent({ url, page }, tabId) {
+  const settings = await getSettings();
+  const login = settings.cookies === 'this' && /^https?:/i.test(url)
+    ? await loginFields(settings, [url, page], tabId) : {};
+  const res = await native({ cmd: 'start', kind: 'torrent', url, page, ...login });
   if (res && res.ok) flashBadge('↓', '#2563eb');
   return res;
 }
@@ -286,6 +307,17 @@ ext.runtime.onInstalled.addListener(() => {
     ext.contextMenus.create({ id: 'grab-link-video', title: 'Download video from this link', contexts: ['link'] });
     ext.contextMenus.create({ id: 'grab-link-file', title: 'Download link (fast, 16 connections)', contexts: ['link'] });
     ext.contextMenus.create({ id: 'grab-page', title: 'Download video on this page', contexts: ['page'] });
+    ext.contextMenus.create({
+      id: 'grab-link-torrent', title: 'Download torrent', contexts: ['link'],
+      targetUrlPatterns: ['*://*/*.torrent', '*://*/*.torrent?*', '*://*/*.TORRENT'],
+    });
+    // its own item: a browser that rejects the magnet: pattern loses only this
+    // one (the popup takes pasted magnet links either way)
+    try {
+      ext.contextMenus.create({
+        id: 'grab-link-magnet', title: 'Download torrent', contexts: ['link'], targetUrlPatterns: ['magnet:*'],
+      }, () => void ext.runtime.lastError);
+    } catch { /* pattern not supported here */ }
   });
 });
 
@@ -329,6 +361,10 @@ ext.contextMenus.onClicked.addListener(async (info, tab) => {
     case 'grab-page':
       reportStart(await startVideo({ url: tab.url, page: tab.url, title: tab.title }, tab.id));
       break;
+    case 'grab-link-torrent':
+    case 'grab-link-magnet':
+      reportStart(await startTorrent({ url: info.linkUrl, page }, tab.id));
+      break;
   }
 });
 
@@ -343,6 +379,8 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return sender.tab ? streamsForMenu(sender.tab.id) : [];
       case 'settings':
         return { ...(await getSettings()), windows: await isWindows() };
+      case 'grabTorrent': // popup: a pasted magnet or .torrent link, or one found on a page
+        return startTorrent({ url: String(msg.url || '').trim(), page: typeof msg.page === 'string' ? msg.page : undefined });
       case 'native': // popup passthrough: ping / list / cancel / clear / open
         if (!['ping', 'list', 'cancel', 'pause', 'resume', 'clear', 'open'].includes(msg.msg && msg.msg.cmd)) {
           return { ok: false, error: 'not allowed' };
@@ -520,7 +558,31 @@ async function record(tabId, entry) {
   });
 }
 
+// Signed stream links (token in the URL) are often refused unless the request
+// also looks like the player's: same Origin, Referer and User-Agent (some
+// hosts tie the token to the User-Agent). Remember what the browser sent for
+// each request, so a detected stream can hand those to yt-dlp. Cookies stay
+// with the login setting, not here.
+const SENT_HEADERS = ['referer', 'origin', 'user-agent'];
+const sentHeaders = new Map(); // requestId -> { Referer, Origin, User-Agent }
+
+function onSend(details) {
+  if (details.tabId < 0 || details.method !== 'GET') return;
+  const h = {};
+  for (const { name, value } of details.requestHeaders || []) {
+    const lower = name.toLowerCase();
+    if (SENT_HEADERS.includes(lower) && value) {
+      h[lower === 'user-agent' ? 'User-Agent' : lower[0].toUpperCase() + lower.slice(1)] = value;
+    }
+  }
+  sentHeaders.set(details.requestId, h);
+  // requests that fail before any response never reach onHeaders; keep it small
+  if (sentHeaders.size > 300) sentHeaders.delete(sentHeaders.keys().next().value);
+}
+
 async function onHeaders(details) {
+  const sent = sentHeaders.get(details.requestId);
+  sentHeaders.delete(details.requestId);
   if (details.tabId < 0 || details.method !== 'GET' || details.statusCode >= 400) return;
   const url = details.url;
   if (!/^https?:/.test(url)) return;
@@ -550,14 +612,20 @@ async function onHeaders(details) {
     entry = { kind: 'direct', url, mime: type, bytes: totalBytes(details.responseHeaders), children: [] };
   }
   entry.page = details.documentUrl || tab.url;
+  entry.headers = sent || {};
   entry.seen = Date.now();
   entry.label = labelFor(entry);
   await record(details.tabId, entry);
 }
 
+const SNIFF_FILTER = { urls: ['http://*/*', 'https://*/*'], types: ['xmlhttprequest', 'media', 'other'] };
+// Chrome hides Referer and Origin from listeners without 'extraHeaders';
+// Firefox shows them anyway and doesn't know that option
+ext.webRequest.onSendHeaders.addListener(onSend, SNIFF_FILTER,
+  IS_FIREFOX ? ['requestHeaders'] : ['requestHeaders', 'extraHeaders']);
 ext.webRequest.onHeadersReceived.addListener(
   (d) => { onHeaders(d).catch(() => {}); },
-  { urls: ['http://*/*', 'https://*/*'], types: ['xmlhttprequest', 'media', 'other'] },
+  SNIFF_FILTER,
   ['responseHeaders'],
 );
 

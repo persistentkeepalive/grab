@@ -21,10 +21,9 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
 
 WINDOWS = os.name == "nt"
-# built into grab_host.exe by PyInstaller (the Windows setup) instead of run as a script
-FROZEN = getattr(sys, "frozen", False)
 HOME = Path.home()
 
 
@@ -53,13 +52,17 @@ if WINDOWS:
     LOCAL = Path(os.environ.get("LOCALAPPDATA") or HOME / "AppData/Local")
     STATE_DIR = LOCAL / "Grab" / "state"
     DOWNLOADS = windows_downloads_dir()
-    # winget's portable-app links; Chrome started before an install doesn't
-    # have them on PATH yet
+    # bin\ next to this file: the tools Grab-Setup.exe ships (search_path puts
+    # it first). Then winget's portable-app links; Chrome started before an
+    # install doesn't have them on PATH yet
+    BUNDLED_BIN = Path(__file__).resolve().parent / "bin"
     EXTRA_PATH = [str(LOCAL / "Microsoft" / "WinGet" / "Links")]
-    INSTALL_HINT = {"yt-dlp": "winget install yt-dlp.yt-dlp", "aria2c": "winget install aria2.aria2"}
+    INSTALL_HINT = {"yt-dlp": "run Grab-Setup.exe again, or: winget install yt-dlp.yt-dlp",
+                    "aria2c": "run Grab-Setup.exe again, or: winget install aria2.aria2"}
 else:
     STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "grab"
     DOWNLOADS = HOME / "Downloads"
+    BUNDLED_BIN = None
     # Chrome may start us with a minimal PATH; ~/.local/bin and ~/.deno/bin
     # are where the official yt-dlp and deno installers put them
     EXTRA_PATH = [str(HOME / ".local/bin"), str(HOME / ".deno/bin"), "/usr/local/bin", "/usr/bin"]
@@ -108,7 +111,10 @@ def windows_saved_path():
 
 def search_path():
     saved = windows_saved_path() if WINDOWS else []
-    return os.pathsep.join([os.environ.get("PATH", "")] + EXTRA_PATH + saved)
+    # the bundled tools first: they're the versions Grab was built and tested
+    # with, and the copy of yt-dlp that keeps itself up to date
+    first = [str(BUNDLED_BIN)] if BUNDLED_BIN and BUNDLED_BIN.is_dir() else []
+    return os.pathsep.join(first + [os.environ.get("PATH", "")] + EXTRA_PATH + saved)
 
 
 def which(name):
@@ -253,7 +259,7 @@ def windows_pid_is_worker(pid):
         size = wintypes.DWORD(len(buf))
         if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
             name = os.path.basename(buf.value).lower()
-            return name.startswith("python") or name == os.path.basename(sys.executable).lower()
+            return name.startswith("python")
         return True
     finally:
         k32.CloseHandle(handle)
@@ -269,10 +275,7 @@ def worker_python():
 
 
 def spawn_worker(job):
-    if FROZEN:  # the exe is its own worker; DETACHED_PROCESS keeps it windowless
-        args = [sys.executable, "--worker", str(job_path(job["id"]))]
-    else:
-        args = [worker_python(), os.path.abspath(__file__), "--worker", str(job_path(job["id"]))]
+    args = [worker_python(), os.path.abspath(__file__), "--worker", str(job_path(job["id"]))]
     common = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     if not WINDOWS:
         subprocess.Popen(args, start_new_session=True, **common)
@@ -322,6 +325,41 @@ def valid_url(u):
     return isinstance(u, str) and re.match(r"https?://", u) and len(u) < 8192 and not any(c in u for c in "\r\n\0")
 
 
+def valid_torrent(u):
+    """A magnet link (with a BitTorrent info hash) or an http(s) link to a .torrent."""
+    if isinstance(u, str) and re.match(r"magnet:\?", u, re.I):
+        return bool(re.search(r"[?&]xt=urn:bt(ih|mh):", u, re.I)) and len(u) < 8192 \
+            and not any(c in u for c in "\r\n\0")
+    return bool(valid_url(u))
+
+
+# request headers a detected stream may carry over from its player (signed
+# stream links are often refused without them); nothing else is let through
+STREAM_HEADERS = {"referer": "Referer", "origin": "Origin", "user-agent": "User-Agent"}
+
+
+def stream_headers(h):
+    """The allowed headers from a start request, with valid values only."""
+    if not isinstance(h, dict):
+        return {}
+    out = {}
+    for name, value in h.items():
+        canon = STREAM_HEADERS.get(str(name).lower())
+        if canon and isinstance(value, str) and value and len(value) < 2048 \
+                and not any(c in value for c in "\r\n\0"):
+            out[canon] = value
+    return out
+
+
+def torrent_title(url):
+    """A name to show until aria2 reports the file: the magnet's dn=, or the .torrent's file name."""
+    if url.lower().startswith("magnet:"):
+        names = parse_qs(url.split("?", 1)[1]).get("dn")
+        return names[0][:200] if names else ""
+    name = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
+    return name[:-len(".torrent")] if name.lower().endswith(".torrent") else name
+
+
 def cmd_ping(_msg):
     return {
         "ok": True,
@@ -338,7 +376,7 @@ def login_setting(kind, msg):
     cookies = msg.get("cookies") or ""
     if cookies and cookies not in COOKIE_BROWSERS and cookies != THIS_BROWSER:
         return None
-    if kind == "file" and cookies != THIS_BROWSER:
+    if kind != "video" and cookies != THIS_BROWSER:
         return ""  # aria2 can't read a browser's cookie file
     return cookies
 
@@ -346,9 +384,12 @@ def login_setting(kind, msg):
 def cmd_start(msg):
     kind = msg.get("kind")
     url = msg.get("url")
-    if kind not in ("video", "file"):
+    if kind not in ("video", "file", "torrent"):
         return {"ok": False, "error": "unknown kind"}
-    if not valid_url(url):
+    if kind == "torrent":
+        if not valid_torrent(url):
+            return {"ok": False, "error": "not a magnet link or an http(s) link to a .torrent"}
+    elif not valid_url(url):
         return {"ok": False, "error": "not an http(s) URL"}
     page = msg.get("page") if valid_url(msg.get("page")) else None
     quality = msg.get("quality", "best")
@@ -367,10 +408,11 @@ def cmd_start(msg):
         "kind": kind,
         "url": url,
         "page": page,
-        "title": str(msg.get("title") or "")[:200],
+        "title": str(msg.get("title") or (torrent_title(url) if kind == "torrent" else ""))[:200],
         "quality": quality,
         "cookies": cookies,
         "stream": bool(msg.get("stream")),
+        "headers": stream_headers(msg.get("headers")) if kind == "video" else {},
         "status": "queued",
         "percent": None,
         "speed": "",
@@ -678,9 +720,74 @@ def ytdlp_cmd(job):
             cmd += ["--cookies", str(cookie_path(job["id"]))]
     elif job.get("cookies"):
         cmd += ["--cookies-from-browser", job["cookies"]]
-    if job.get("page") and job["page"] != job["url"]:
+    headers = job.get("headers") or {}
+    # the Referer the player really sent beats the page's address
+    if "Referer" not in headers and job.get("page") and job["page"] != job["url"]:
         cmd += ["--referer", job["page"]]
+    for name, value in headers.items():
+        cmd += ["--add-header", f"{name}:{value}"]
+    # a detected stream: some hosts also refuse connections that don't look
+    # like a browser's at the TLS level, even with the right headers
+    if headers and can_impersonate():
+        cmd += ["--impersonate", "chrome"]
     return cmd + ["--", job["url"]]
+
+
+def can_impersonate():
+    """Whether this yt-dlp can look like Chrome on the wire (it needs curl_cffi,
+    which the official builds and Grab-Setup's copy have; distro packages may not)."""
+    try:
+        r = subprocess.run([which("yt-dlp"), "--list-impersonate-targets"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                           errors="replace", timeout=60, creationflags=NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return any(l.lstrip().lower().startswith("chrome") and "unavailable" not in l.lower()
+               for l in r.stdout.splitlines())
+
+
+# Public trackers added to every torrent: a magnet often names none, or ones
+# that have died, and then aria2 finds no one. Refreshed once a day from
+# ngosang/trackerslist ("best": the most reliable); this copy is the fallback.
+TRACKER_LIST_URL = "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt"
+BUILTIN_TRACKERS = [
+    "udp://tracker.opentrackr.org:1337/announce", "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce", "udp://open.demonii.com:1337/announce",
+    "udp://exodus.desync.com:6969/announce", "udp://tracker.skynetcloud.site:6969/announce",
+    "udp://tracker.qu.ax:6969/announce", "udp://tracker.ducks.party:1984/announce",
+    "udp://tracker.bittor.pw:1337/announce", "udp://tracker.corpscorp.online:80/announce",
+    "udp://tracker.tryhackx.org:6969/announce", "udp://tracker.nyaa.vc:6969/announce",
+    "udp://tracker-udp.gbitt.info:80/announce", "udp://explodie.org:6969/announce",
+    "udp://tracker.gmi.gd:6969/announce", "http://tracker2.dler.org:80/announce",
+    "udp://tracker.dler.org:6969/announce", "http://tracker.dler.com:6969/announce",
+    "http://tracker.renfei.net:8080/announce", "udp://retracker01-msk-virt.corbina.net:80/announce",
+]
+TRACKER_RE = re.compile(r"^(udp|https?|wss?)://[^\s,]+$")
+
+
+def public_trackers():
+    """Today's tracker list: the cached download, refreshed when a day old."""
+    cache = STATE_DIR / "trackers.txt"
+    try:
+        fresh = time.time() - cache.stat().st_mtime < 86400
+    except OSError:
+        fresh = False
+    if not fresh:
+        try:
+            from urllib.request import urlopen
+            with urlopen(TRACKER_LIST_URL, timeout=8) as r:
+                got = [t.strip() for t in r.read(65536).decode("utf-8", "replace").splitlines()]
+            got = [t for t in got if TRACKER_RE.match(t)]
+            if len(got) >= 5:
+                STATE_DIR.mkdir(parents=True, exist_ok=True)
+                cache.write_text("\n".join(got) + "\n", encoding="utf-8")
+        except (OSError, ValueError) as e:
+            log(f"tracker list: couldn't refresh ({e}); using the last one")
+    try:
+        cached = [t for t in cache.read_text(encoding="utf-8").splitlines() if TRACKER_RE.match(t)]
+    except OSError:
+        cached = []
+    return cached if len(cached) >= 5 else BUILTIN_TRACKERS
 
 
 def aria2_cmd(job):
@@ -698,6 +805,28 @@ def aria2_cmd(job):
         cmd += ["--load-cookies", str(cookie_path(job["id"]))]
     if job.get("page"):
         cmd += ["--referer", job["page"]]
+    if job["kind"] == "torrent":
+        # stop as soon as it's downloaded (no seeding afterwards), give up when
+        # no peer has sent anything for 10 minutes, keep the .torrent itself
+        # out of the downloads folder, and DHT's peer cache with Grab's state
+        cmd += ["--follow-torrent=mem", "--seed-time=0", "--bt-stop-timeout=600",
+                f"--dht-file-path={STATE_DIR / 'dht.dat'}", f"--dht-file-path6={STATE_DIR / 'dht6.dat'}"]
+        # Finding peers. Without an entry point aria2's DHT stays empty until a
+        # tracker answers, so a magnet whose trackers are dead never starts;
+        # the extra trackers cover dead or missing ones. More peers, and
+        # looking for more until it's fast (default: stop at 50 KB/s).
+        # Measured on a hash-only magnet: never started -> 7 MiB/s.
+        cmd += ["--dht-entry-point=router.bittorrent.com:6881", "--enable-dht6=true",
+                "--dht-entry-point6=dht.transmissionbt.com:6881",
+                "--bt-tracker=" + ",".join(public_trackers()),
+                "--bt-max-peers=200", "--bt-request-peer-speed-limit=10M",
+                # data from the first seconds, instead of writing out the
+                # whole file first (Windows' default)
+                "--file-allocation=none"]
+    else:
+        # a link to a .torrent (or a metalink) is saved as that file; only a
+        # torrent download, started on purpose, joins a swarm
+        cmd += ["--follow-torrent=false", "--follow-metalink=false"]
     return cmd + [job["url"]]
 
 
@@ -772,6 +901,54 @@ def cookie_error_hint(job, errs):
     return why + ' In Grab\'s settings, set "Use my browser login" to "This browser", then press Retry.'
 
 
+def aria2_hint(tail):
+    """aria2's own words for these two say little; put them plainly."""
+    for l in tail:
+        if m := re.search(r"File (.+) exists, but a control file", l):
+            # aria2 won't overwrite a file it didn't start (a torrent can't be
+            # renamed); name it as seen from the downloads folder
+            path = Path(m.group(1))
+            try:
+                path = path.relative_to(OUT_DIR)
+            except ValueError:
+                path = Path(path.name)
+            return f"{path} is already in {OUT_DIR.name}. Move or rename it, then press Retry."
+        if "--bt-stop-timeout" in l:
+            return ("No one sharing this torrent sent anything for 10 minutes. "
+                    "Press Retry to try again later, or use another link.")
+    return None
+
+
+YTDLP_UPDATE_STAMP = STATE_DIR / "ytdlp-update"
+YTDLP_UPDATE_EVERY = 24 * 3600
+
+
+def maybe_update_ytdlp():
+    """Sites change and an old yt-dlp stops working (YouTube within weeks).
+    The copy Grab-Setup.exe ships has no package manager to update it, so
+    let it update itself, at most once a day. Runs after a download, so it
+    never holds one up. Copies from winget or a distro are left to those."""
+    exe = which("yt-dlp")
+    if not (BUNDLED_BIN and exe and Path(exe).resolve().parent == BUNDLED_BIN):
+        return
+    try:
+        if time.time() - YTDLP_UPDATE_STAMP.stat().st_mtime < YTDLP_UPDATE_EVERY:
+            return
+    except OSError:
+        pass  # never checked (setup removes the stamp, so a reinstall checks again)
+    try:
+        # stamp first: two downloads finishing together shouldn't both update
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        YTDLP_UPDATE_STAMP.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+        cmd = [exe, "-U"] + (["--force-ipv4"] if ipv6_broken("https://github.com/") else [])
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
+        log("yt-dlp -U: " + " | ".join(l for l in r.stdout.splitlines() if l.strip())[-300:])
+    except (OSError, subprocess.TimeoutExpired) as e:
+        # e.g. offline; tomorrow then
+        log(f"yt-dlp -U failed: {e!r}")
+
+
 def run_worker(path):
     path = Path(path)
     job = read_job(path)
@@ -787,7 +964,7 @@ def run_worker(path):
     job["status"] = "running"
     # yt-dlp spends a few seconds on extraction (and YouTube's JS challenge)
     # before the first progress line; say so instead of a bare "Working…"
-    job["speed"] = "Fetching video info…" if job["kind"] == "video" else "Connecting…"
+    job["speed"] = {"video": "Fetching video info…", "torrent": "Finding peers…"}.get(job["kind"], "Connecting…")
     write_job(job, final=True)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -801,6 +978,7 @@ def run_worker(path):
             cmd[-1:-1] = ["--disable-ipv6=true"]
     tail = []
     last_write = 0.0
+    pending = None  # torrent: a progress line, until the FILE: line after it says whose
     try:
         stop.proc = proc = subprocess.Popen(
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -834,10 +1012,21 @@ def run_worker(path):
                     changed = True
             else:
                 if m := ARIA_PROGRESS.search(line):
-                    job["percent"] = float(m.group(1))
-                    job["speed"], job["eta"] = m.group(2) + "/s", m.group(3) or ""
-                    changed = True
-                elif m := ARIA_DONE.search(line):
+                    if job["kind"] == "torrent":
+                        pending = m
+                    else:
+                        job["percent"] = float(m.group(1))
+                        job["speed"], job["eta"] = m.group(2) + "/s", m.group(3) or ""
+                        changed = True
+                elif line.startswith("FILE: ") and pending:
+                    # a magnet's metadata and the .torrent itself are fetched
+                    # first ([MEMORY]/[METADATA]): not the download's progress
+                    if not line[6:].startswith("[MEMORY]"):
+                        job["percent"] = float(pending.group(1))
+                        job["speed"], job["eta"] = pending.group(2) + "/s", pending.group(3) or ""
+                        changed = True
+                    pending = None
+                elif (m := ARIA_DONE.search(line)) and not m.group(1).startswith("[MEMORY]"):
                     job["file"] = m.group(1).strip()
                     if not job["title"]:
                         job["title"] = Path(job["file"]).name
@@ -876,14 +1065,19 @@ def run_worker(path):
     else:
         job["status"] = "error"
         errs = [l for l in tail if "ERROR" in l or "error" in l.lower()]
-        job["error"] = cookie_error_hint(job, errs) or \
+        job["error"] = cookie_error_hint(job, errs) or aria2_hint(tail) or \
             (errs[-1] if errs else (tail[-1] if tail else f"exit code {rc}"))[:400]
         log(f"job {job['id']} failed rc={rc}: " + " | ".join(tail[-5:]))
     if job["status"] == "done":
         # a paused or failed job keeps them, so Resume/Retry is still logged in
         remove_cookie_file(job["id"])
+    # this job has no worker any more, even while this process goes on to
+    # update yt-dlp: Cancel on a paused job must not wait for us
+    job["pid"] = None
     write_job(job, final=True)
     notify(job)
+    if job["kind"] == "video":
+        maybe_update_ytdlp()
     return 0
 
 
@@ -925,23 +1119,7 @@ def notify(job):
     subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def unfreeze_children():
-    """grab_host.exe: start the tools as if launched from a plain prompt.
-
-    yt-dlp.exe is also a PyInstaller program, and would otherwise pick up our
-    bundle's settings and DLL folder and fail to start."""
-    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-    if WINDOWS:
-        import ctypes
-        ctypes.windll.kernel32.SetDllDirectoryW(None)
-
-
 if __name__ == "__main__":
-    if FROZEN:
-        unfreeze_children()
-    if len(sys.argv) >= 2 and sys.argv[1] == "--setup":
-        import grab_setup  # the installer's last step; see grab_setup.py
-        sys.exit(grab_setup.main(sys.argv[2:], sys.modules[__name__]))
     if len(sys.argv) == 3 and sys.argv[1] == "--worker":
         sys.exit(run_worker(sys.argv[2]))
     serve()

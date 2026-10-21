@@ -34,9 +34,21 @@
   details { border-top: 1px solid var(--line); padding: 8px 12px 12px; }
   summary { cursor: pointer; color: var(--muted); }
   label { display: block; margin-top: 10px; }
+  .row { display: flex; gap: 6px; margin-top: 8px; }
+  .row input { flex: 1; min-width: 0; font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px; }
   select, textarea { width: 100%; font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px; margin-top: 4px; }
   textarea { height: 80px; resize: vertical; font-family: ui-monospace, monospace; font-size: 12px; }
   .hint { color: var(--muted); font-size: 11.5px; margin-top: 3px; }
+  .found-head { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--muted); font-size: 12px; }
+  .found-head .grow { flex: 1; }
+  .found-head button { padding: 1px 7px; font-size: 12px; }
+  #foundList { max-height: 220px; overflow-y: auto; margin-top: 6px; border: 1px solid var(--line); border-radius: 6px; }
+  #foundList label { display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 6px 8px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  #foundList label:last-child { border-bottom: 0; }
+  #foundList input { margin-top: 2px; flex: none; }
+  #foundList .name { word-break: break-word; }
+  #foundList .info { color: var(--muted); font-size: 11.5px; }
+  #foundGo, #torrentTab { flex: 1; }
 </style>
 </head>
 <body>
@@ -52,6 +64,23 @@
     <button id="grant">Allow</button>
   </div>
   <div id="jobs"></div>
+  <details id="torrentBox">
+    <summary>Torrents</summary>
+    <div class="row">
+      <input id="torrentUrl" type="text" placeholder="Magnet, .torrent link, or a page with torrents" spellcheck="false" autocomplete="off">
+      <button id="torrentGo">Go</button>
+    </div>
+    <div class="row"><button id="torrentTab">Find torrents on this tab</button></div>
+    <div id="found" hidden>
+      <div class="found-head">
+        <span id="foundCount" class="grow"></span>
+        <button id="foundAll">Select all</button>
+      </div>
+      <div id="foundList"></div>
+      <div class="row"><button id="foundGo" disabled>Download selected</button></div>
+    </div>
+    <div class="hint">Paste a page link, or open the page and use <b>Find torrents on this tab</b> (that also works on pages that need a login). You can also right-click a torrent link → <b>Download torrent</b>. Torrents come from other people's computers, which see your IP address, and pieces are shared with them while it downloads. Grab stops sharing as soon as the download is done. Only download what you're allowed to.</div>
+  </details>
   <details>
     <summary>Settings</summary>
     <label><input type="checkbox" id="menu"> Show quality menu (off = always best)</label>
@@ -76,6 +105,7 @@
       <div class="hint">Subdomains included. Reload open tabs after changing.</div>
     </label>
   </details>
+  <script src="torrent-scan.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

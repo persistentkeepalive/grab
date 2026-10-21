@@ -114,6 +114,11 @@ done
 # ---------- tools ----------
 
 has() { command -v "$1" >/dev/null || [[ -x "$HOME/.local/bin/$1" ]] || [[ -x "$HOME/.deno/bin/$1" ]]; }
+case "$(uname -m)" in
+  aarch64|arm64) ytdlp_asset=yt-dlp_linux_aarch64 ;;
+  armv7l) ytdlp_asset=yt-dlp_linux_armv7l ;;
+  *) ytdlp_asset=yt-dlp_linux ;;
+esac
 missing=()
 has yt-dlp || missing+=(yt-dlp)
 has aria2c || missing+=(aria2)
@@ -143,11 +148,22 @@ else
         echo "  install with your package manager: ${sys[*]}"
       fi
     fi
-    # distro yt-dlp packages are often too old for YouTube; use the official build
-    want yt-dlp && echo "  mkdir -p ~/.local/bin && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o ~/.local/bin/yt-dlp && chmod a+rx ~/.local/bin/yt-dlp"
+    # distro yt-dlp packages are often too old for YouTube; use the official
+    # standalone build, which also has curl_cffi (connecting like a browser)
+    want yt-dlp && echo "  mkdir -p ~/.local/bin && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/$ytdlp_asset -o ~/.local/bin/yt-dlp && chmod a+rx ~/.local/bin/yt-dlp"
     want deno && echo "  curl -fsSL https://deno.land/install.sh | sh        (needed for YouTube)"
   fi
   echo "Then run ./install.sh again to check."
+fi
+
+# some sites refuse downloads that don't connect like a browser; the helper
+# then needs a yt-dlp with curl_cffi
+ytdlp=$(command -v yt-dlp || echo "$HOME/.local/bin/yt-dlp")
+if [[ -x $ytdlp ]] && ! "$ytdlp" --list-impersonate-targets 2>/dev/null | grep -i '^chrome' | grep -vqi unavailable; then
+  echo
+  echo "Note: this yt-dlp can't connect like a browser (no curl_cffi), which some"
+  echo "      sites require. The official standalone build can:"
+  echo "  mkdir -p ~/.local/bin && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/$ytdlp_asset -o ~/.local/bin/yt-dlp && chmod a+rx ~/.local/bin/yt-dlp"
 fi
 
 echo
