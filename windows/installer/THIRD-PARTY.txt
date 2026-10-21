@@ -1,0 +1,22 @@
+Grab-Setup.exe includes these programs, unchanged, each under its own license.
+The license texts are in this folder.
+
+Python (embeddable package)    PSF License             Python-LICENSE.txt
+  https://www.python.org/
+
+yt-dlp                         The Unlicense           yt-dlp-LICENSE.txt
+  https://github.com/yt-dlp/yt-dlp
+  The installed copy updates itself (yt-dlp -U) at most once a day.
+
+aria2                          GPL version 2 or later  aria2-COPYING.txt
+  https://github.com/aria2/aria2
+  Source code: https://github.com/aria2/aria2/releases (the release matching
+  the version shown by "aria2c --version")
+
+FFmpeg (ffmpeg, ffprobe)       GPL version 3 build     ffmpeg-LICENSE.txt
+  Build from https://github.com/yt-dlp/FFmpeg-Builds
+  Source code: https://github.com/FFmpeg/FFmpeg and the build scripts at the
+  link above; "ffmpeg -version" shows the exact revision
+
+Deno                           MIT License             deno-LICENSE.txt
+  https://github.com/denoland/deno
