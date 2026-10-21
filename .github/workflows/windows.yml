@@ -113,17 +113,23 @@ jobs:
           $app = "$env:LOCALAPPDATA\Grab"
           # a finished video download may still be updating yt-dlp; let it finish
           for ($i = 0; $i -lt 150 -and (Get-Process | Where-Object { $_.Path -like "$app\*" }); $i++) { Start-Sleep 1 }
-          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
-          # the uninstaller hands over to a temporary copy of itself; wait for it
-          for ($i = 0; $i -lt 60 -and (Test-Path "$app\python"); $i++) { Start-Sleep 1 }
-          foreach ($f in 'python', 'bin', 'extension', 'extension-firefox', 'licenses', 'grab_host.bat', 'grab_host.py', 'local.grab.json', 'unins000.exe') {
-            if (Test-Path "$app\$f") { throw "still there after uninstall: $f" }
+          'still running from the app folder:'
+          Get-Process | Where-Object { $_.Path -like "$app\*" } | ForEach-Object { "  $($_.Id) $($_.Path)" }
+          $log = Join-Path $env:RUNNER_TEMP 'uninstall.log'
+          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log" -Wait
+          # the uninstaller hands over to a temporary copy of itself (_iu*.tmp); wait for that
+          for ($i = 0; $i -lt 180 -and (Get-Process | Where-Object { $_.ProcessName -like '_iu*' -or $_.ProcessName -like 'unins*' }); $i++) { Start-Sleep 1 }
+          'left after uninstall:'
+          Get-ChildItem $app -Recurse -Depth 1 | ForEach-Object { '  ' + $_.FullName.Substring($app.Length) }
+          $left = @('python', 'bin', 'extension', 'extension-firefox', 'licenses', 'grab_host.bat', 'grab_host.py', 'local.grab.json', 'unins000.exe') |
+            Where-Object { Test-Path "$app\$_" }
+          if ($left) {
+            if (Test-Path $log) { Get-Content $log -Tail 60 }
+            throw "still there after uninstall: $($left -join ', ')"
           }
           foreach ($k in 'Google\Chrome', 'Microsoft\Edge', 'BraveSoftware\Brave-Browser', 'Chromium', 'Mozilla') {
             if (Test-Path "HKCU:\Software\$k\NativeMessagingHosts\local.grab") { throw "registry key left behind: $k" }
           }
-          'left after uninstall:'
-          Get-ChildItem $app -Recurse -Depth 1 | ForEach-Object { '  ' + $_.FullName.Substring($app.Length) }
           if (-not (Test-Path "$app\state\jobs")) { throw 'uninstall removed the download list (state\jobs)' }
           'uninstalled; state\ kept'
 
