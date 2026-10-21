@@ -53,11 +53,17 @@ if WINDOWS:
     DOWNLOADS = windows_downloads_dir()
     # winget's portable-app links; Chrome started before an install doesn't
     # have them on PATH yet
-    EXTRA_PATH = [str(LOCAL / "Microsoft" / "WinGet" / "Links")]
-    INSTALL_HINT = {"yt-dlp": "winget install yt-dlp.yt-dlp", "aria2c": "winget install aria2.aria2"}
+    # bin\ next to this file: the tools Grab-Setup.exe ships. Then winget's
+    # portable-app links; Chrome started before an install doesn't have them
+    # on PATH yet
+    BUNDLED_BIN = Path(__file__).resolve().parent / "bin"
+    EXTRA_PATH = [str(BUNDLED_BIN), str(LOCAL / "Microsoft" / "WinGet" / "Links")]
+    INSTALL_HINT = {"yt-dlp": "run Grab-Setup.exe again, or: winget install yt-dlp.yt-dlp",
+                    "aria2c": "run Grab-Setup.exe again, or: winget install aria2.aria2"}
 else:
     STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "grab"
     DOWNLOADS = HOME / "Downloads"
+    BUNDLED_BIN = None
     # Chrome may start us with a minimal PATH; ~/.local/bin and ~/.deno/bin
     # are where the official yt-dlp and deno installers put them
     EXTRA_PATH = [str(HOME / ".local/bin"), str(HOME / ".deno/bin"), "/usr/local/bin", "/usr/bin"]
@@ -106,7 +112,10 @@ def windows_saved_path():
 
 def search_path():
     saved = windows_saved_path() if WINDOWS else []
-    return os.pathsep.join([os.environ.get("PATH", "")] + EXTRA_PATH + saved)
+    # the bundled tools first: they're the versions Grab was built and tested
+    # with, and the copy of yt-dlp that keeps itself up to date
+    first = [str(BUNDLED_BIN)] if BUNDLED_BIN and BUNDLED_BIN.is_dir() else []
+    return os.pathsep.join(first + [os.environ.get("PATH", "")] + EXTRA_PATH + saved)
 
 
 def which(name):
@@ -759,6 +768,36 @@ def cookie_error_hint(job, errs):
     return why + ' In Grab\'s settings, set "Use my browser login" to "This browser", then press Retry.'
 
 
+YTDLP_UPDATE_STAMP = STATE_DIR / "ytdlp-update"
+YTDLP_UPDATE_EVERY = 24 * 3600
+
+
+def maybe_update_ytdlp():
+    """Sites change and an old yt-dlp stops working (YouTube within weeks).
+    The copy Grab-Setup.exe ships has no package manager to update it, so
+    let it update itself, at most once a day. Copies from winget or a distro
+    are left to those."""
+    exe = which("yt-dlp")
+    if not (BUNDLED_BIN and exe and Path(exe).resolve().parent == BUNDLED_BIN):
+        return
+    try:
+        if time.time() - YTDLP_UPDATE_STAMP.stat().st_mtime < YTDLP_UPDATE_EVERY:
+            return
+    except OSError:
+        pass  # never checked
+    try:
+        # stamp first: two downloads starting together shouldn't both update
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        YTDLP_UPDATE_STAMP.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+        cmd = [exe, "-U"] + (["--force-ipv4"] if ipv6_broken("https://github.com/") else [])
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
+        log("yt-dlp -U: " + " | ".join(l for l in r.stdout.splitlines() if l.strip())[-300:])
+    except (OSError, subprocess.TimeoutExpired) as e:
+        # e.g. another download is running yt-dlp.exe right now; tomorrow then
+        log(f"yt-dlp -U failed: {e!r}")
+
+
 def run_worker(path):
     path = Path(path)
     job = read_job(path)
@@ -777,6 +816,8 @@ def run_worker(path):
     job["speed"] = "Fetching video info…" if job["kind"] == "video" else "Connecting…"
     write_job(job, final=True)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    if job["kind"] == "video":
+        maybe_update_ytdlp()
 
     cmd = ytdlp_cmd(job) if job["kind"] == "video" else aria2_cmd(job)
     if ipv6_broken(job["url"]):
