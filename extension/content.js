@@ -82,6 +82,11 @@
   }
 
   ext.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    // the popup's "Find torrents on this tab": the page as it is now
+    if (msg && msg.cmd === 'findTorrents') {
+      sendResponse({ ok: true, torrents: globalThis.grabFindTorrents(document, location.href), title: document.title });
+      return;
+    }
     if (msg && msg.cmd === 'context') {
       const t = lastContextTarget;
       const img = t && t.closest && t.closest('img');
