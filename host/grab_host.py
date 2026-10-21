@@ -746,6 +746,50 @@ def can_impersonate():
                for l in r.stdout.splitlines())
 
 
+# Public trackers added to every torrent: a magnet often names none, or ones
+# that have died, and then aria2 finds no one. Refreshed once a day from
+# ngosang/trackerslist ("best": the most reliable); this copy is the fallback.
+TRACKER_LIST_URL = "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt"
+BUILTIN_TRACKERS = [
+    "udp://tracker.opentrackr.org:1337/announce", "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce", "udp://open.demonii.com:1337/announce",
+    "udp://exodus.desync.com:6969/announce", "udp://tracker.skynetcloud.site:6969/announce",
+    "udp://tracker.qu.ax:6969/announce", "udp://tracker.ducks.party:1984/announce",
+    "udp://tracker.bittor.pw:1337/announce", "udp://tracker.corpscorp.online:80/announce",
+    "udp://tracker.tryhackx.org:6969/announce", "udp://tracker.nyaa.vc:6969/announce",
+    "udp://tracker-udp.gbitt.info:80/announce", "udp://explodie.org:6969/announce",
+    "udp://tracker.gmi.gd:6969/announce", "http://tracker2.dler.org:80/announce",
+    "udp://tracker.dler.org:6969/announce", "http://tracker.dler.com:6969/announce",
+    "http://tracker.renfei.net:8080/announce", "udp://retracker01-msk-virt.corbina.net:80/announce",
+]
+TRACKER_RE = re.compile(r"^(udp|https?|wss?)://[^\s,]+$")
+
+
+def public_trackers():
+    """Today's tracker list: the cached download, refreshed when a day old."""
+    cache = STATE_DIR / "trackers.txt"
+    try:
+        fresh = time.time() - cache.stat().st_mtime < 86400
+    except OSError:
+        fresh = False
+    if not fresh:
+        try:
+            from urllib.request import urlopen
+            with urlopen(TRACKER_LIST_URL, timeout=8) as r:
+                got = [t.strip() for t in r.read(65536).decode("utf-8", "replace").splitlines()]
+            got = [t for t in got if TRACKER_RE.match(t)]
+            if len(got) >= 5:
+                STATE_DIR.mkdir(parents=True, exist_ok=True)
+                cache.write_text("\n".join(got) + "\n", encoding="utf-8")
+        except (OSError, ValueError) as e:
+            log(f"tracker list: couldn't refresh ({e}); using the last one")
+    try:
+        cached = [t for t in cache.read_text(encoding="utf-8").splitlines() if TRACKER_RE.match(t)]
+    except OSError:
+        cached = []
+    return cached if len(cached) >= 5 else BUILTIN_TRACKERS
+
+
 def aria2_cmd(job):
     # no -c: it makes aria2 treat ANY same-named file as a partial download
     # of this one (corrupting it). A paused download still resumes, because
@@ -767,6 +811,18 @@ def aria2_cmd(job):
         # out of the downloads folder, and DHT's peer cache with Grab's state
         cmd += ["--follow-torrent=mem", "--seed-time=0", "--bt-stop-timeout=600",
                 f"--dht-file-path={STATE_DIR / 'dht.dat'}", f"--dht-file-path6={STATE_DIR / 'dht6.dat'}"]
+        # Finding peers. Without an entry point aria2's DHT stays empty until a
+        # tracker answers, so a magnet whose trackers are dead never starts;
+        # the extra trackers cover dead or missing ones. More peers, and
+        # looking for more until it's fast (default: stop at 50 KB/s).
+        # Measured on a hash-only magnet: never started -> 7 MiB/s.
+        cmd += ["--dht-entry-point=router.bittorrent.com:6881", "--enable-dht6=true",
+                "--dht-entry-point6=dht.transmissionbt.com:6881",
+                "--bt-tracker=" + ",".join(public_trackers()),
+                "--bt-max-peers=200", "--bt-request-peer-speed-limit=10M",
+                # data from the first seconds, instead of writing out the
+                # whole file first (Windows' default)
+                "--file-allocation=none"]
     else:
         # a link to a .torrent (or a metalink) is saved as that file; only a
         # torrent download, started on purpose, joins a swarm

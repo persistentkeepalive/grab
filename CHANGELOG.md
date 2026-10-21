@@ -31,6 +31,13 @@ What changed in each release of Grab. The newest is at the top.
   the popup, or open the page and press **Find torrents on this tab**. Grab
   lists its magnet and `.torrent` links with their names and sizes; tick the
   ones you want and press **Download selected**.
+- **Torrents start reliably, and sooner.** A magnet whose trackers had died,
+  or that named none, used to find no one and fail after 10 minutes: aria2's
+  DHT had no way in. Grab now gives it DHT entry points (IPv4 and IPv6) and
+  adds a list of public trackers, refreshed daily, to every torrent. It also
+  connects to up to 200 peers and starts writing data at once. Measured: a
+  hash-only magnet went from never starting to 7 MiB/s; a healthy torrent
+  started in 6 s instead of 16 s.
 - Grab **stops sharing as soon as a torrent is downloaded** (no seeding
   afterwards), and gives up when no one has sent anything for 10 minutes.
 - Fixed: **Download link (fast)** on a `.torrent` link started the torrent
