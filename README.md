@@ -10,8 +10,7 @@ Get the newest version from the
 
 | Your system | Download | Then |
 |---|---|---|
-| **Windows 10/11** (recommended) | `Grab-Setup-<version>.exe` | Double-click it. Everything is included. See [WINDOWS-SETUP.md](WINDOWS-SETUP.md). |
-| Windows, script install | `grab-<version>-windows.zip` | Unzip somewhere permanent, double-click `windows\install.cmd` (gets the tools with winget). |
+| **Windows 10/11** | `Grab-Setup-<version>.exe` | Double-click it. Everything is included. See [WINDOWS-SETUP.md](WINDOWS-SETUP.md). |
 | **Linux** | `grab-<version>-linux.tar.gz` | Unpack somewhere permanent, run `./install.sh`. |
 
 Then add the extension to your browser: [INSTALL.md, step 3](INSTALL.md#3-add-the-extension-to-your-browser-windows-and-linux).
@@ -109,19 +108,18 @@ version and checks its SHA-256. `.github/workflows/windows.yml` runs it on
 GitHub's Windows machines, then installs the setup over the previous
 release, runs real downloads through it (`tests/e2e_helper.py`: cookies,
 pause/resume, cancel, yt-dlp, a re-install during a running download) and
-uninstalls it. A Linux job packs the script installs
-(`grab-<version>-windows.zip`, `grab-<version>-linux.tar.gz`), installs from
-the tarball and runs the same downloads there. Every push that touches the
-code runs both; the files are under the run's **Artifacts**. To publish a
+uninstalls it. A Linux job packs `grab-<version>-linux.tar.gz`, installs
+from it and runs the same downloads there. Every push that touches the code
+runs both; the files are under the run's **Artifacts**. To publish a
 release: on `main`, bump `version` in `extension/manifest.json`, give
 CHANGELOG.md a `## <version> (<date>)` section, then push a matching tag
-(`git tag v0.4.1 && git push origin v0.4.1`). The release gets all three
-files, with that changelog section as its notes.
+(`git tag v0.4.1 && git push origin v0.4.1`). The release gets the setup and
+the tarball, with that changelog section as its notes.
 
 **Script install:**
 
-1. Get the folder onto the PC: `grab-<version>-windows.zip` from the
-   Releases page, unzipped, or `git clone` the repo.
+1. Get the folder onto the PC: `git clone` the repo. (For everyone else
+   the Releases page has only the setup program.)
 2. Double-click `windows\install.cmd`. It installs Python, yt-dlp, aria2,
    ffmpeg and deno with winget (only the ones that are missing), copies the
    helper and extension to `%LOCALAPPDATA%\Grab\`, registers the helper for
