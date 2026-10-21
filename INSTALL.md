@@ -179,6 +179,7 @@ reload your tabs. Firefox doesn't show an extension ID; it uses
 | Save a full-size image | Right-click it → **Save full-size image** |
 | Download a big file fast | Right-click the link → **Download link (fast, 16 connections)** |
 | Download the video on a page | Right-click the page → **Download video on this page** |
+| Download a torrent | Right-click a magnet or `.torrent` link → **Download torrent**, or paste the link under **Add a torrent or magnet link** in the Grab popup |
 | See progress, pause, resume, cancel | Click the Grab icon in the toolbar |
 
 - Files go to **Downloads/Grabbed**. You get a notification when each one
@@ -195,6 +196,11 @@ reload your tabs. Firefox doesn't show an extension ID; it uses
   only, and are deleted when the download finishes.
 - **Settings → Never show the button on** lists sites where the Download
   button stays hidden.
+- **Torrents** download from other people's computers, which see your IP
+  address, and pieces are shared with them while it downloads. Grab stops
+  sharing as soon as the download is done, and gives up if no one has sent
+  anything for 10 minutes. A plain **Download link** on a `.torrent` link just
+  saves the `.torrent` file.
 
 **What it can't do:** Netflix, Prime Video, Disney+, Hotstar, Spotify and
 similar services use DRM copy protection. Grab marks those streams

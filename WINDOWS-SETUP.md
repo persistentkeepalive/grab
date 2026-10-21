@@ -135,6 +135,7 @@ instead, see Troubleshooting below.
 | Save a full-size image | Right-click it → **Save full-size image** |
 | Download a big file fast | Right-click the link → **Download link (fast, 16 connections)** |
 | Download the video on a page | Right-click the page → **Download video on this page** |
+| Download a torrent | Right-click a magnet or `.torrent` link → **Download torrent**, or paste the link under **Add a torrent or magnet link** in the Grab popup |
 | See progress, pause, resume, cancel | Click the Grab icon in the toolbar |
 
 - Files go to **Downloads\Grabbed**, and you get a notification when each one
@@ -144,6 +145,11 @@ instead, see Troubleshooting below.
   login → This browser**.
 - **A site Grab doesn't know?** Play the video for a few seconds, then click
   **Download** and pick from **Detected streams**.
+- **Torrents** download from other people's computers, which see your IP
+  address, and pieces are shared with them while it downloads. Grab stops
+  sharing as soon as the download is done, and gives up if no one has sent
+  anything for 10 minutes. A plain **Download link** on a `.torrent` link just
+  saves the `.torrent` file.
 - **Netflix, Prime Video, Disney+, Spotify** and similar services use DRM copy
   protection. Grab marks those streams *"DRM-protected — can't download"* and
   doesn't try.
@@ -189,6 +195,9 @@ can also hold login cookies of paused or failed downloads; delete
 | *"Could not copy Chrome cookie database"* | **Settings → Use my browser login → This browser**, then **Retry**. |
 | Stuck on *"Fetching video info…"* | Usually a network problem. Grab switches to IPv4 by itself when IPv6 doesn't connect. Check `host.log` (below). |
 | *"Windows protected your PC"* | **More info → Run anyway**. |
+| First torrent: *"Windows Defender Firewall has blocked some features of aria2c"* | aria2 asks to accept connections from other peers. **Allow** on private networks gives more peers; **Cancel** still works, just with fewer. |
+| Torrent fails with *"…is already in Grabbed"* | A file or folder with that name is already there. Move or rename it, then press **Retry**. |
+| Torrent stays at 0% and then fails | No one sharing it answered for 10 minutes. Try another link for the same thing. |
 | Firefox: no button | `about:addons` → Grab → **Permissions** → turn on access to all websites, then reload the tab. |
 
 Still stuck? Send a screenshot of the popup and the log file:

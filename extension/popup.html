@@ -34,6 +34,8 @@
   details { border-top: 1px solid var(--line); padding: 8px 12px 12px; }
   summary { cursor: pointer; color: var(--muted); }
   label { display: block; margin-top: 10px; }
+  .row { display: flex; gap: 6px; margin-top: 8px; }
+  .row input { flex: 1; min-width: 0; font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px; }
   select, textarea { width: 100%; font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px; margin-top: 4px; }
   textarea { height: 80px; resize: vertical; font-family: ui-monospace, monospace; font-size: 12px; }
   .hint { color: var(--muted); font-size: 11.5px; margin-top: 3px; }
@@ -52,6 +54,14 @@
     <button id="grant">Allow</button>
   </div>
   <div id="jobs"></div>
+  <details>
+    <summary>Add a torrent or magnet link</summary>
+    <div class="row">
+      <input id="torrentUrl" type="text" placeholder="magnet:?xt=… or https://…/file.torrent" spellcheck="false" autocomplete="off">
+      <button id="torrentGo">Download</button>
+    </div>
+    <div class="hint">Or right-click a torrent link → <b>Download torrent</b>. Torrents come from other people's computers, which see your IP address, and pieces are shared with them while it downloads. Grab stops sharing as soon as the download is done. Only download what you're allowed to.</div>
+  </details>
   <details>
     <summary>Settings</summary>
     <label><input type="checkbox" id="menu"> Show quality menu (off = always best)</label>

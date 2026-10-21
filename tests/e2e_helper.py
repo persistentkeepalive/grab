@@ -5,7 +5,9 @@ browser does. Runs real downloads from a local test server.
     python tests/e2e_helper.py                          # Windows: the installed grab_host.bat
     python tests/e2e_helper.py python3 host/grab_host.py   # any helper command line
 
-Needs aria2c, yt-dlp and ffmpeg where the helper can find them. Set
+Needs aria2c, yt-dlp and ffmpeg where the helper can find them (the torrent
+tests also run an aria2c as the seeder: GRAB_TEST_ARIA2, else the installed
+Grab's bin\aria2c.exe, else aria2c on PATH). Set
 GRAB_OUT_DIR (and on Linux XDG_STATE_HOME) to keep the test's files apart;
 it clears finished jobs from the helper's list when done. With
 GRAB_TEST_SETUP set to a Grab-Setup.exe, it also re-installs Grab silently
@@ -16,9 +18,12 @@ import http.server
 import json
 import os
 import random
+import shutil
+import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -30,10 +35,77 @@ FILES = {"/big.bin": BIG, "/small.bin": SMALL, "/clip.mp4": SMALL, "/slow.bin": 
 cookies_seen = []
 
 
+# ---------- a tiny local swarm: tracker (in the test server) + one aria2 seeder ----------
+
+def benc(x):
+    if isinstance(x, int):
+        return b"i%de" % x
+    if isinstance(x, str):
+        x = x.encode()
+    if isinstance(x, bytes):
+        return b"%d:%s" % (len(x), x)
+    if isinstance(x, list):
+        return b"l" + b"".join(map(benc, x)) + b"e"
+    return b"d" + b"".join(benc(k) + benc(x[k]) for k in sorted(x)) + b"e"
+
+
+PIECE = 256 * 1024
+# one torrent per test, so no download meets a file another test left
+TORRENT_DATA = {name: random.Random(10 + i).randbytes(size) for i, (name, size) in
+                enumerate([("grab-t1.bin", 2_000_000), ("grab-t2.bin", 2_000_000), ("grab-t3.bin", 6_000_000)])}
+swarm = {"seed_port": 0, "infohash": {}}
+
+
+def make_torrent(name, data, announce):
+    info = {"name": name, "piece length": PIECE, "length": len(data),
+            "pieces": b"".join(hashlib.sha1(data[i:i + PIECE]).digest() for i in range(0, len(data), PIECE))}
+    swarm["infohash"][name] = hashlib.sha1(benc(info)).hexdigest()
+    return benc({"announce": announce, "info": info})
+
+
+def seeder_aria2():
+    for c in (os.environ.get("GRAB_TEST_ARIA2"),
+              os.environ.get("LOCALAPPDATA") and str(Path(os.environ["LOCALAPPDATA"]) / "Grab" / "bin" / "aria2c.exe"),
+              shutil.which("aria2c")):
+        if c and Path(c).is_file():
+            return c
+    return None
+
+
+def start_seeder(base, workdir):
+    """aria2 seeding every test torrent from workdir, slowly enough to pause one."""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    swarm["seed_port"] = s.getsockname()[1]
+    s.close()
+    files = []
+    for name, data in TORRENT_DATA.items():
+        (workdir / name).write_bytes(data)
+        t = workdir / f"{name}.torrent"
+        t.write_bytes(make_torrent(name, data, base + "/announce"))
+        FILES[f"/{name}.torrent"] = t.read_bytes()
+        files.append(str(t))
+    return subprocess.Popen([seeder_aria2(), "-V", "--seed-ratio=0.0", "--dir", str(workdir),
+                             f"--listen-port={swarm['seed_port']}", "--max-overall-upload-limit=1M", "--max-upload-limit=512K",
+                             "--enable-dht=false", "--bt-enable-lpd=false", "--enable-peer-exchange=false",
+                             "--console-log-level=warn", "--summary-interval=0", *files],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
+        if self.path.startswith("/announce"):
+            # every peer is told about the seeder only (compact peer list)
+            peer = socket.inet_aton("127.0.0.1") + swarm["seed_port"].to_bytes(2, "big")
+            body = benc({"interval": 30, "peers": peer})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         body = FILES.get(self.path)
         if body is None:
             self.send_error(404)
@@ -49,7 +121,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
         else:
             self.send_response(200)
-        self.send_header("Content-Type", "video/mp4" if self.path.endswith(".mp4") else "application/octet-stream")
+        ctype = {".mp4": "video/mp4", ".torrent": "application/x-bittorrent"}.get(Path(self.path).suffix, "application/octet-stream")
+        self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
         self.end_headers()
@@ -177,10 +250,69 @@ def main():
         j = wait(jid, {"done", "error"}, timeout=600)
         check(j["status"] == "done" and same_file(j["file"], BIG), f"retried job done, 40 MB intact ({j.get('error')})")
 
+    # 6. torrents, from the local swarm
+    if seeder_aria2():
+        seed_dir = Path(tempfile.mkdtemp(prefix="grab-seed-"))
+        seeder = start_seeder(base, seed_dir)
+        try:
+            torrents(base)
+        finally:
+            seeder.kill()
+            seeder.wait()
+            shutil.rmtree(seed_dir, ignore_errors=True)
+    else:
+        check(False, "no aria2c found to seed the torrent tests")
+
     cleared = nm({"cmd": "clear"})
     check(cleared.get("ok"), f"clear: {cleared}")
     print(f"\n{failures} failure(s)")
     return 1 if failures else 0
+
+
+def torrents(base):
+    t1, t2, t3 = TORRENT_DATA
+    time.sleep(1)  # the seeder checks its files first
+
+    # a .torrent link downloaded as a plain file is saved, not followed into the swarm
+    r = nm({"cmd": "start", "kind": "file", "url": f"{base}/{t1}.torrent", "page": base + "/"})
+    j = wait(r["id"], {"done", "error"})
+    check(j["status"] == "done" and same_file(j["file"], FILES[f"/{t1}.torrent"]),
+          f"plain link to a .torrent saves the .torrent itself ({j.get('file')}, {j.get('error')})")
+
+    # a .torrent link as a torrent
+    r = nm({"cmd": "start", "kind": "torrent", "url": f"{base}/{t1}.torrent", "page": base + "/"})
+    check(r.get("ok"), f"start torrent from a .torrent link: {r}")
+    j = wait(r["id"], {"done", "error"}, timeout=180)
+    check(j["status"] == "done" and same_file(j["file"], TORRENT_DATA[t1]), f"torrent done, content intact ({j.get('error')})")
+    check(j.get("percent") == 100.0, f"torrent shows 100% ({j.get('percent')})")
+
+    # the same torrent again: the file is already there, and aria2 won't overwrite it
+    r = nm({"cmd": "start", "kind": "torrent", "url": f"{base}/{t1}.torrent"})
+    j = wait(r["id"], {"done", "error"}, timeout=60)
+    check(j["status"] == "error" and "already in" in (j.get("error") or ""), f"name clash explained ({j.get('error')})")
+
+    # a magnet link (the metadata comes from the seeder)
+    magnet = f"magnet:?xt=urn:btih:{swarm['infohash'][t2]}&dn={t2}&tr={base}/announce"
+    r = nm({"cmd": "start", "kind": "torrent", "url": magnet})
+    check(r.get("ok") and job(r["id"])["title"] == t2, f"start magnet, titled from dn=: {r}")
+    j = wait(r["id"], {"done", "error"}, timeout=180)
+    check(j["status"] == "done" and same_file(j["file"], TORRENT_DATA[t2]), f"magnet done, content intact ({j.get('error')})")
+
+    # pause and resume a torrent
+    r = nm({"cmd": "start", "kind": "torrent", "url": f"magnet:?xt=urn:btih:{swarm['infohash'][t3]}&tr={base}/announce"})
+    jid = r["id"]
+    # mid-download: the seeder sends at most 512 KB/s per torrent
+    j = wait(jid, {"running"}, cond=lambda j: 5 < (j.get("percent") or 0) < 60, timeout=120)
+    check(nm({"cmd": "pause", "id": jid}).get("ok"), f"torrent pause accepted at {j.get('percent')}%")
+    j = wait(jid, {"paused", "error", "done"}, timeout=20)
+    check(j["status"] == "paused", f"torrent paused (status {j['status']}, {j.get('error')})")
+    check(nm({"cmd": "resume", "id": jid}).get("ok"), "torrent resume accepted")
+    j = wait(jid, {"done", "error"}, timeout=180)
+    check(j["status"] == "done" and same_file(j["file"], TORRENT_DATA[t3]), f"resumed torrent done, content intact ({j.get('error')})")
+
+    # what the helper refuses
+    for bad in ("magnet:?dn=no-hash", "ftp://example.com/a.torrent", "javascript:alert(1)"):
+        check(not nm({"cmd": "start", "kind": "torrent", "url": bad}).get("ok"), f"refuses {bad}")
 
 
 if __name__ == "__main__":

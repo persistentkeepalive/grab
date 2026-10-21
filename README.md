@@ -14,6 +14,10 @@ Windows and Linux. Problems already found and fixed are in
   Pinterest, Wikimedia, Unsplash, Google, YouTube thumbnails, WordPress).
 - **Right-click a link** → **Download video from this link** or
   **Download link (fast, 16 connections)** via aria2.
+- **Right-click a magnet or `.torrent` link** → **Download torrent**, or paste
+  one into the popup. aria2 downloads it and stops when it's done (no
+  seeding afterwards). An ordinary link download never follows a `.torrent`
+  into a swarm: it saves the file.
 - **Right-click a page** → **Download video on this page**.
 - **Toolbar icon** → progress, pause/resume, cancel, retry, open file/folder, settings.
 
@@ -28,7 +32,7 @@ extension/ (MV3, all)                    host/grab_host.py (your user)
   background  menus, images, sniffer ───► │  native messaging "local.grab"
   popup       list + settings             └─ spawns detached worker per job
                                                 ├─ yt-dlp  (+ ffmpeg merge)  videos
-                                                └─ aria2c  -x16              files
+                                                └─ aria2c  -x16              files, torrents
 state: ~/.local/state/grab/jobs/*.json     log: ~/.local/state/grab/host.log
 ```
 

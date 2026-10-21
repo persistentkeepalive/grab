@@ -111,8 +111,11 @@ async function cookiesFor(urls, tabId) {
   if (IS_FIREFOX) query.firstPartyDomain = null;
   const found = new Map();
   for (const href of urls) {
+    // a magnet: link has no host; an empty domain would match every cookie
+    if (!/^https?:/i.test(href)) continue;
     let host;
     try { host = new URL(href).hostname; } catch { continue; }
+    if (!host) continue;
     for (const q of [{ url: href }, { domain: siteDomain(host) }]) {
       let list = [];
       try { list = await ext.cookies.getAll({ ...query, ...q }); } catch { /* skip */ }
@@ -149,6 +152,16 @@ async function startFile({ url, page }, tabId) {
   // aria2 can only use cookies handed over in a file, not a browser's own
   const login = settings.cookies === 'this' ? await loginFields(settings, [url, page], tabId) : {};
   const res = await native({ cmd: 'start', kind: 'file', url, page, ...login });
+  if (res && res.ok) flashBadge('↓', '#2563eb');
+  return res;
+}
+
+// a magnet link, or a link to a .torrent file; cookies only for the latter
+async function startTorrent({ url, page }, tabId) {
+  const settings = await getSettings();
+  const login = settings.cookies === 'this' && /^https?:/i.test(url)
+    ? await loginFields(settings, [url, page], tabId) : {};
+  const res = await native({ cmd: 'start', kind: 'torrent', url, page, ...login });
   if (res && res.ok) flashBadge('↓', '#2563eb');
   return res;
 }
@@ -286,6 +299,17 @@ ext.runtime.onInstalled.addListener(() => {
     ext.contextMenus.create({ id: 'grab-link-video', title: 'Download video from this link', contexts: ['link'] });
     ext.contextMenus.create({ id: 'grab-link-file', title: 'Download link (fast, 16 connections)', contexts: ['link'] });
     ext.contextMenus.create({ id: 'grab-page', title: 'Download video on this page', contexts: ['page'] });
+    ext.contextMenus.create({
+      id: 'grab-link-torrent', title: 'Download torrent', contexts: ['link'],
+      targetUrlPatterns: ['*://*/*.torrent', '*://*/*.torrent?*', '*://*/*.TORRENT'],
+    });
+    // its own item: a browser that rejects the magnet: pattern loses only this
+    // one (the popup takes pasted magnet links either way)
+    try {
+      ext.contextMenus.create({
+        id: 'grab-link-magnet', title: 'Download torrent', contexts: ['link'], targetUrlPatterns: ['magnet:*'],
+      }, () => void ext.runtime.lastError);
+    } catch { /* pattern not supported here */ }
   });
 });
 
@@ -329,6 +353,10 @@ ext.contextMenus.onClicked.addListener(async (info, tab) => {
     case 'grab-page':
       reportStart(await startVideo({ url: tab.url, page: tab.url, title: tab.title }, tab.id));
       break;
+    case 'grab-link-torrent':
+    case 'grab-link-magnet':
+      reportStart(await startTorrent({ url: info.linkUrl, page }, tab.id));
+      break;
   }
 });
 
@@ -343,6 +371,8 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return sender.tab ? streamsForMenu(sender.tab.id) : [];
       case 'settings':
         return { ...(await getSettings()), windows: await isWindows() };
+      case 'grabTorrent': // popup: a pasted magnet or .torrent link
+        return startTorrent({ url: String(msg.url || '').trim() });
       case 'native': // popup passthrough: ping / list / cancel / clear / open
         if (!['ping', 'list', 'cancel', 'pause', 'resume', 'clear', 'open'].includes(msg.msg && msg.msg.cmd)) {
           return { ok: false, error: 'not allowed' };

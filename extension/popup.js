@@ -55,7 +55,8 @@ function buildRow(job) {
   row.appendChild(bar);
 
   const meta = el('div', 'meta');
-  meta.appendChild(el('span', '', job.kind === 'file' ? 'File' : (job.quality === 'audio' ? 'Audio' : 'Video')));
+  const kind = { file: 'File', torrent: 'Torrent' }[job.kind] || (job.quality === 'audio' ? 'Audio' : 'Video');
+  meta.appendChild(el('span', '', kind));
   meta.appendChild(el('span', 'grow desc'));
   const action = (text, cmd, hint, extra) => {
     const b = el('button', '', text);
@@ -199,6 +200,29 @@ $('open').onclick = async () => {
   if (res && !res.ok && res.error) notice(res.error);
 };
 $('clear').onclick = async () => { await native({ cmd: 'clear' }); refresh(); };
+
+async function addTorrent() {
+  const input = $('torrentUrl');
+  const url = input.value.trim();
+  if (!/^(magnet:\?|https?:\/\/)/i.test(url)) {
+    notice('Paste a magnet link (magnet:?xt=…) or a link to a .torrent file.');
+    return;
+  }
+  $('torrentGo').disabled = true;
+  try {
+    const res = await ext.runtime.sendMessage({ cmd: 'grabTorrent', url });
+    if (res && res.ok) {
+      input.value = '';
+      refresh();
+    } else {
+      notice((res && res.error) || 'Couldn\'t start the torrent');
+    }
+  } finally {
+    $('torrentGo').disabled = false;
+  }
+}
+$('torrentGo').onclick = addTorrent;
+$('torrentUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') addTorrent(); });
 
 // Firefox lets people switch off an extension's access to websites; without
 // it there's no button on videos and no cookies for "This browser"

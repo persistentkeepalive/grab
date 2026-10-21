@@ -23,12 +23,24 @@ What changed in each release of Grab. The newest is at the top.
   so, and a silent install returns a non-zero exit code.
 - New guide: [WINDOWS-SETUP.md](WINDOWS-SETUP.md).
 
+### Torrents
+- **Download torrents:** right-click a magnet or `.torrent` link → **Download
+  torrent**, or paste one into the popup (**Add a torrent or magnet link**).
+  Progress, pause, resume and cancel work as for other downloads.
+- Grab **stops sharing as soon as a torrent is downloaded** (no seeding
+  afterwards), and gives up when no one has sent anything for 10 minutes.
+- Fixed: **Download link (fast)** on a `.torrent` link started the torrent
+  itself, and kept uploading after it finished. It now just saves the
+  `.torrent` file.
+
 ### Downloads
 - The yt-dlp that comes with the setup **updates itself**, at most once a day,
   after a download finishes so it never holds one up. After you install the
   setup again, the next video download checks for an update.
 - On sites yt-dlp doesn't support, the quality buttons now use the detected
   stream instead of failing with *"Unsupported URL"*.
+- A download whose name is already taken in **Downloads\Grabbed** now says
+  so, instead of aria2's *"exists, but a control file does not exist"*.
 
 ### For maintainers
 - `windows/installer/build.ps1` builds the setup. It downloads each tool at a
