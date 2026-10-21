@@ -1,10 +1,10 @@
 # Builds Grab-Setup-<version>.exe on Windows, installs it over the previous
 # release, runs real downloads through the installed helper (with a re-install
-# in the middle of one), and uninstalls it again. On Linux, packs the script
-# installs (Windows .zip, Linux .tar.gz) and runs the same downloads through
-# the helper there.
-# A pushed tag vX.Y.Z (matching extension/manifest.json) also publishes all
-# three as a GitHub release.
+# in the middle of one), and uninstalls it again. On Linux, packs
+# grab-<version>-linux.tar.gz, installs from it and runs the same downloads
+# through the helper there.
+# A pushed tag vX.Y.Z (matching extension/manifest.json) also publishes both
+# as a GitHub release.
 name: Build and test
 
 on:
@@ -152,7 +152,7 @@ jobs:
           name: Grab-Setup-${{ steps.version.outputs.version }}
           path: dist/Grab-Setup-*.exe
 
-  # the script installs, packed for download, and the helper tested on Linux
+  # the Linux download, and the helper tested on Linux
   packages:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -163,16 +163,14 @@ jobs:
         id: version
         run: echo "version=$(python3 -c 'import json; print(json.load(open("extension/manifest.json"))["version"])')" >> "$GITHUB_OUTPUT"
 
-      - name: Pack grab-<version>-linux.tar.gz and grab-<version>-windows.zip
+      - name: Pack grab-<version>-linux.tar.gz
         env:
           V: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p dist
-          common="extension firefox host/grab_host.py host/selftest.py README.md INSTALL.md CHANGELOG.md ISSUES.md"
           # git archive: exactly what's committed, with install.sh's exec bit
-          git archive --format=tar.gz --prefix="grab-$V/" -o "dist/grab-$V-linux.tar.gz" HEAD $common install.sh
-          git archive --format=zip --prefix="grab-$V/" -o "dist/grab-$V-windows.zip" HEAD $common \
-            windows/install.cmd windows/install.ps1 windows/uninstall.cmd windows/uninstall.ps1 windows/grab.ico WINDOWS-SETUP.md
+          git archive --format=tar.gz --prefix="grab-$V/" -o "dist/grab-$V-linux.tar.gz" HEAD \
+            extension firefox host/grab_host.py host/selftest.py install.sh README.md INSTALL.md CHANGELOG.md ISSUES.md
           tar -tzvf "dist/grab-$V-linux.tar.gz" | grep -E ' grab-[^/]+/install.sh$' | grep -q '^-rwx' || { echo 'install.sh lost its exec bit'; exit 1; }
           ls -l dist
 
@@ -181,7 +179,9 @@ jobs:
           V: ${{ steps.version.outputs.version }}
         run: |
           sudo apt-get update -q && sudo apt-get install -yq aria2 ffmpeg
-          python3 -m pip install -q --user yt-dlp
+          # with curl_cffi, like the standalone build INSTALL.md recommends
+          python3 -m pip install -q --user "yt-dlp[default,curl-cffi]"
+          yt-dlp --list-impersonate-targets | grep -i '^chrome' | grep -vqi unavailable
           tar -xzf "dist/grab-$V-linux.tar.gz" -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/grab-$V"
           ./install.sh --chrome --firefox
@@ -198,10 +198,10 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: grab-${{ steps.version.outputs.version }}-scripts
+          name: grab-${{ steps.version.outputs.version }}-linux
           path: dist/*
 
-  # a tag vX.Y.Z: one release with the setup and both script packages
+  # a tag vX.Y.Z: one release with the Windows setup and the Linux package
   release:
     if: github.ref_type == 'tag'
     needs: [build, packages]
@@ -226,9 +226,8 @@ jobs:
 
           | File | For |
           |---|---|
-          | **Grab-Setup-$v.exe** | Windows 10/11, recommended. Everything included; no admin rights. See WINDOWS-SETUP.md. |
-          | grab-$v-windows.zip | Windows, script install: unzip, run \`windows\\install.cmd\` (gets the tools with winget). |
-          | grab-$v-linux.tar.gz | Linux: unpack somewhere permanent, run \`./install.sh\`. See INSTALL.md. |
+          | **Grab-Setup-$v.exe** | Windows 10/11. Everything included; no admin rights. See WINDOWS-SETUP.md. |
+          | **grab-$v-linux.tar.gz** | Linux: unpack somewhere permanent, run \`./install.sh\`. See INSTALL.md. |
 
           Then add the extension to your browser (INSTALL.md, step 3).
           EOF

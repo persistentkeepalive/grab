@@ -20,19 +20,15 @@ and download the file for your system:
 
 | Your system | File |
 |---|---|
-| **Windows** (easiest) | `Grab-Setup-<version>.exe`. Nothing to unzip: go straight to step 2a. |
-| Windows, script install | `grab-<version>-windows.zip` |
+| **Windows** | `Grab-Setup-<version>.exe`. Nothing to unpack: go straight to step 2a. |
 | **Linux** | `grab-<version>-linux.tar.gz` |
 
-Unpack the zip or tar.gz somewhere permanent, such as `Documents\Grab` or
-`~/Apps/grab`. Not your Downloads folder, and not a temporary folder: the
-browser loads the extension from there. On Linux:
-`tar -xzf grab-<version>-linux.tar.gz -C ~/Apps`.
+**Linux:** unpack it somewhere permanent, such as `~/Apps`, not your
+Downloads folder or a temporary folder: the browser loads the extension from
+there. `tar -xzf grab-<version>-linux.tar.gz -C ~/Apps`
 
-**Windows zip:** before unzipping, right-click it → **Properties** → tick
-**Unblock** → **OK**. Otherwise Windows warns about every script inside.
-
-Developers can `git clone` the repo instead; it has the same files.
+Developers can `git clone` the repo instead; it has the same files, plus
+`windows\install.cmd`, a script install for Windows.
 
 ---
 
@@ -54,9 +50,9 @@ It needs no administrator rights. Everything goes into your own user folder
 (`%LOCALAPPDATA%\Grab`), and it shows up in **Settings → Apps** like any other
 program. [WINDOWS-SETUP.md](WINDOWS-SETUP.md) is the step-by-step guide.
 
-**Or, from the zip: `install.cmd`**
+**Or, from a clone of the repo: `install.cmd`** (for developers)
 
-1. Open the unzipped folder, then the `windows` folder.
+1. Open the repo folder, then the `windows` folder.
 2. Double-click **`install.cmd`**.
    - If you see "Windows protected your PC", click **More info → Run anyway**.
      It's a plain text script, and you can open it in Notepad to read it first.
@@ -74,7 +70,7 @@ If your browser was open during the install, **close and reopen it once**.
 
 ## 2b. Linux
 
-Open a terminal in the unzipped folder.
+Open a terminal in the unpacked `grab-<version>` folder.
 
 **1. Install the tools** (needs your password):
 
@@ -82,12 +78,18 @@ Arch, Manjaro, EndeavourOS:
 ```sh
 sudo pacman -S --needed yt-dlp aria2 ffmpeg deno
 ```
+Some sites only allow downloads that connect like a browser, which needs
+yt-dlp with `curl_cffi`. `yt-dlp --list-impersonate-targets` shows whether
+yours can (targets not marked "unavailable"). If it can't, use the
+standalone build from the Ubuntu steps below instead of the package.
 
 Ubuntu, Mint, Pop!_OS, Debian:
 ```sh
 sudo apt install aria2 ffmpeg
-# yt-dlp: use the official build; the apt package is usually too old for YouTube
-mkdir -p ~/.local/bin && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o ~/.local/bin/yt-dlp && chmod a+rx ~/.local/bin/yt-dlp
+# yt-dlp: the official standalone build. The apt package is usually too old for
+# YouTube, and only this build can connect like a browser (some sites need that).
+# On an ARM machine use yt-dlp_linux_aarch64 instead of yt-dlp_linux.
+mkdir -p ~/.local/bin && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux -o ~/.local/bin/yt-dlp && chmod a+rx ~/.local/bin/yt-dlp
 # deno (YouTube needs it)
 curl -fsSL https://deno.land/install.sh | sh
 ```
@@ -96,7 +98,7 @@ Fedora:
 ```sh
 sudo dnf install aria2 ffmpeg-free
 # for the full ffmpeg, enable RPM Fusion and install "ffmpeg" instead
-mkdir -p ~/.local/bin && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o ~/.local/bin/yt-dlp && chmod a+rx ~/.local/bin/yt-dlp
+mkdir -p ~/.local/bin && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux -o ~/.local/bin/yt-dlp && chmod a+rx ~/.local/bin/yt-dlp
 curl -fsSL https://deno.land/install.sh | sh
 ```
 
@@ -129,7 +131,7 @@ run. Run those, then run `./install.sh` again.
 3. Click **Load unpacked** and choose the extension folder:
    - **Windows:** `%LOCALAPPDATA%\Grab\extension`. Paste that into the folder
      picker's address bar.
-   - **Linux:** the `extension` folder inside the unzipped folder.
+   - **Linux:** the `extension` folder inside the unpacked `grab-<version>` folder.
 4. Check that **Grab** appears with the ID **`jhjfefgonnnilmhedbifpgogjdeceebj`**.
 5. Click the puzzle-piece icon in the toolbar and pin **Grab**.
 6. **Reload any tabs that were already open.**
@@ -214,7 +216,7 @@ similar services use DRM copy protection. Grab marks those streams
 
 ## Updating
 
-Get the new version (new zip, or `git pull`), then:
+Get the new version (the new setup or tar.gz from the Releases page, or `git pull`), then:
 
 - **Windows:** run the new `Grab-Setup` (or `windows\install.cmd` again).
   If it offers to close Grab's helper because a download is running, let it,
@@ -267,7 +269,7 @@ package manager or `winget uninstall` if nothing else uses them.
 | No Download button on videos | Reload the tab. Check the site isn't in **Settings → Never show the button on**. Very small videos (under ~200×110) don't get the button. |
 | Button says **Failed** | Hover over it to see why. *"Unsupported URL"* on an unknown site: play the video, then use **Detected streams**. |
 | YouTube fails or only offers low quality | Update yt-dlp (see Updating) and make sure **deno** is installed. |
-| Windows: *"Windows protected your PC"* | **More info → Run anyway**. For the zip, you can also Unblock it before unzipping (step 1). |
+| Windows: *"Windows protected your PC"* | **More info → Run anyway**. |
 | Linux: nothing happens at all | Snap/Flatpak browser? Use the `.deb`/`.rpm` Chrome, Brave or Firefox. |
 | Firefox: no button, or no **Allow** prompt | Check `about:addons` → Grab → **Permissions** → access to all websites, then reload the tab. |
 
