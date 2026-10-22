@@ -183,15 +183,18 @@
   });
 
   // The button's font. @font-face doesn't take effect inside a shadow root,
-  // so it's declared on the page, under a name no site uses.
+  // so it's declared on the page, under a name no site uses. Only once the
+  // button is first shown: most pages never need it.
+  let fontAdded = false;
   function addFont() {
+    if (fontAdded) return;
+    fontAdded = true;
     const style = document.createElement('style');
     style.textContent = [400, 600].map((w) => `@font-face { font-family: "Grab Plex Sans"; font-weight: ${w}; font-display: swap; src: url("${ext.runtime.getURL(`fonts/ibm-plex-sans-latin-${w}.woff2`)}") format("woff2"); }`).join('\n');
     (document.head || document.documentElement).appendChild(style);
   }
 
   function installOverlay() {
-    addFont();
     const holder = document.createElement('grab-overlay');
     holder.style.cssText = 'all:initial;position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;';
     const shadow = holder.attachShadow({ mode: 'closed' });
@@ -298,6 +301,7 @@
     }
 
     function show(video) {
+      addFont();
       clearTimeout(hideTimer);
       if (current !== video) {
         current = video;
