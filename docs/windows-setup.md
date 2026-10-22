@@ -204,7 +204,7 @@ can also hold login cookies of paused or failed downloads; delete
 Still stuck? Send a screenshot of the popup and the log file:
 **`%LOCALAPPDATA%\Grab\state\host.log`**.
 
-[ISSUES.md](ISSUES.md) lists problems already found, with their causes.
+[Known issues](known-issues.md) lists problems already found, with their causes.
 
 ---
 
@@ -227,5 +227,5 @@ at the top of `build.ps1`. It then runs the helper's self-test against the
 staged files before compiling. `-NoCompile` stops after staging.
 
 Don't commit `dist\` or `windows\installer\build\`; they're in `.gitignore`.
-CI (`.github/workflows/windows.yml`) builds and tests the setup on every push,
+CI (`.github/workflows/ci.yml`) builds and tests the setup on every push,
 and pushing a tag `vX.Y.Z` publishes it as a GitHub release.

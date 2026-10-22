@@ -54,7 +54,7 @@ async function native(msg) {
     // Chromium: "Specified native messaging host not found."
     // Firefox: "No such native application local.grab"
     if (/not found|no such native application/i.test(text)) {
-      return { ok: false, error: 'Grab helper is not installed — see INSTALL.md (step 2)', missingHost: true };
+      return { ok: false, error: 'Grab helper is not installed — see docs/install.md (step 2)', missingHost: true };
     }
     return { ok: false, error: text };
   }

@@ -186,7 +186,7 @@ tabs right away. The blocklist still needs a tab refresh, as the popup says.
 - **Firefox only keeps signed add-ons.** Loading Grab from `about:debugging`
   lasts until Firefox closes. To keep it, sign it for free on
   addons.mozilla.org ("On your own") or use Firefox Developer Edition / Nightly
-  / ESR. See the Firefox section of [INSTALL.md](INSTALL.md).
+  / ESR. See the Firefox section of [install guide](install.md).
 - **Tested on Chrome only.** Edge, Brave, Opera, Vivaldi and Firefox were
   checked with automated tests and a mock browser API, not yet in the real
   browsers. On Windows, Opera and Vivaldi are expected to read Chrome's helper

@@ -33,6 +33,20 @@ What changed in each release of Grab. The newest is at the top.
   connect like a browser is now checked again only after yt-dlp changes
   (or once a week), not before every download.
 
+### Linux
+- Fixed: the official yt-dlp build in `~/.local/bin` (as the install guide
+  recommends) wasn't used when the browser was started from the desktop,
+  whose PATH often lacks `~/.local/bin`; an older system yt-dlp that can't
+  connect like a browser was used instead. `~/.local/bin` and
+  `~/.deno/bin` now come first.
+- Fixed: `install.sh` didn't register Firefox when its profile is in
+  `~/.config/mozilla`, where newer Firefox versions keep it.
+
+### Project
+- Released under the MIT License.
+- The README shows what Grab looks like; the guides moved to `docs/`, with
+  a new architecture guide, and contributing and security guides.
+
 ## 0.4.0 (2026-10-21)
 
 ### Windows setup
@@ -52,7 +66,7 @@ What changed in each release of Grab. The newest is at the top.
   Downloaded files are never touched.
 - If setup can't register the helper with the browsers, the last page says
   so, and a silent install returns a non-zero exit code.
-- New guide: [WINDOWS-SETUP.md](WINDOWS-SETUP.md).
+- New guide: [WINDOWS-SETUP.md](docs/windows-setup.md).
 
 ### Torrents
 - **Download torrents:** right-click a magnet or `.torrent` link → **Download
@@ -122,5 +136,5 @@ The first release.
   `install.sh` handles Arch, Ubuntu and Fedora.
 - Falls back to IPv4 when IPv6 doesn't answer, which used to hang on
   *"Fetching video info…"*.
-- [ISSUES.md](ISSUES.md) lists the problems found so far, with their causes
+- [ISSUES.md](docs/known-issues.md) lists the problems found so far, with their causes
   and fixes.

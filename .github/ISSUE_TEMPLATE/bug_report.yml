@@ -1,0 +1,46 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Page or link
+      description: The site or link it happened on, if you can share it.
+  - type: input
+    id: version
+    attributes:
+      label: Grab version
+      description: Shown on your browser's extensions page.
+      placeholder: "0.4.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [Windows 11, Windows 10, Linux]
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and version
+      placeholder: "Chrome 141"
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Helper log
+      description: >
+        The last lines of host.log (Windows: %LOCALAPPDATA%\Grab\state\host.log,
+        Linux: ~/.local/state/grab/host.log). Remove anything private first.
+      render: text
