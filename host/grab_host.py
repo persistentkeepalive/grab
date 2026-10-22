@@ -733,17 +733,42 @@ def ytdlp_cmd(job):
     return cmd + ["--", job["url"]]
 
 
+IMPERSONATE_CHECK = STATE_DIR / "impersonate.json"
+
+
 def can_impersonate():
     """Whether this yt-dlp can look like Chrome on the wire (it needs curl_cffi,
-    which the official builds and Grab-Setup's copy have; distro packages may not)."""
+    which the official builds and Grab-Setup's copy have; distro packages may not).
+    Asking yt-dlp takes a second or more, so the answer is kept until that
+    yt-dlp file changes (an update), or for a week."""
+    exe = which("yt-dlp")
+    if not exe:
+        return False
     try:
-        r = subprocess.run([which("yt-dlp"), "--list-impersonate-targets"], stdin=subprocess.DEVNULL,
+        st = Path(exe).stat()
+        key = [str(Path(exe).resolve()), st.st_size, st.st_mtime]
+    except OSError:
+        return False
+    try:
+        seen = json.loads(IMPERSONATE_CHECK.read_text(encoding="utf-8"))
+        if seen["key"] == key and time.time() - seen["checked"] < 7 * 86400:
+            return seen["ok"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        r = subprocess.run([exe, "--list-impersonate-targets"], stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                            errors="replace", timeout=60, creationflags=NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    return any(l.lstrip().lower().startswith("chrome") and "unavailable" not in l.lower()
-               for l in r.stdout.splitlines())
+        return False  # not kept: try again next time
+    ok = any(l.lstrip().lower().startswith("chrome") and "unavailable" not in l.lower()
+             for l in r.stdout.splitlines())
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        IMPERSONATE_CHECK.write_text(json.dumps({"key": key, "ok": ok, "checked": time.time()}), encoding="utf-8")
+    except OSError:
+        pass
+    return ok
 
 
 # Public trackers added to every torrent: a magnet often names none, or ones
@@ -812,17 +837,22 @@ def aria2_cmd(job):
         cmd += ["--follow-torrent=mem", "--seed-time=0", "--bt-stop-timeout=600",
                 f"--dht-file-path={STATE_DIR / 'dht.dat'}", f"--dht-file-path6={STATE_DIR / 'dht6.dat'}"]
         # Finding peers. Without an entry point aria2's DHT stays empty until a
-        # tracker answers, so a magnet whose trackers are dead never starts;
-        # the extra trackers cover dead or missing ones. More peers, and
-        # looking for more until it's fast (default: stop at 50 KB/s).
-        # Measured on a hash-only magnet: never started -> 7 MiB/s.
+        # tracker answers, so a magnet whose trackers are dead never starts.
+        # More peers, and looking for more until it's fast (default: stop at
+        # 50 KB/s). Measured on a hash-only magnet: never started -> 7 MiB/s.
+        # (aria2 leaves DHT alone for a torrent marked private by itself.)
         cmd += ["--dht-entry-point=router.bittorrent.com:6881", "--enable-dht6=true",
                 "--dht-entry-point6=dht.transmissionbt.com:6881",
-                "--bt-tracker=" + ",".join(public_trackers()),
                 "--bt-max-peers=200", "--bt-request-peer-speed-limit=10M",
                 # data from the first seconds, instead of writing out the
                 # whole file first (Windows' default)
                 "--file-allocation=none"]
+        # The public trackers cover a magnet's dead or missing ones; magnets
+        # only. A .torrent file names its own trackers, and aria2 would
+        # announce a private torrent to these whenever its own tracker
+        # doesn't answer, which private trackers ban accounts for.
+        if job["url"].lower().startswith("magnet:"):
+            cmd += ["--bt-tracker=" + ",".join(public_trackers())]
     else:
         # a link to a .torrent (or a metalink) is saved as that file; only a
         # torrent download, started on purpose, joins a swarm
@@ -921,6 +951,8 @@ def aria2_hint(tail):
 
 YTDLP_UPDATE_STAMP = STATE_DIR / "ytdlp-update"
 YTDLP_UPDATE_EVERY = 24 * 3600
+YTDLP_UPDATE_LOCK = STATE_DIR / "ytdlp-updating"
+YTDLP_UPDATE_WAIT = 150  # longer than the update's own 120 s timeout
 
 
 def maybe_update_ytdlp():
@@ -941,12 +973,37 @@ def maybe_update_ytdlp():
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         YTDLP_UPDATE_STAMP.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
         cmd = [exe, "-U"] + (["--force-ipv4"] if ipv6_broken("https://github.com/") else [])
-        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
+        # downloads that start meanwhile wait for this (wait_for_ytdlp_update)
+        YTDLP_UPDATE_LOCK.write_text(str(os.getpid()), encoding="utf-8")
+        try:
+            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
+        finally:
+            YTDLP_UPDATE_LOCK.unlink(missing_ok=True)
         log("yt-dlp -U: " + " | ".join(l for l in r.stdout.splitlines() if l.strip())[-300:])
     except (OSError, subprocess.TimeoutExpired) as e:
         # e.g. offline; tomorrow then
         log(f"yt-dlp -U failed: {e!r}")
+
+
+def wait_for_ytdlp_update(job, stop):
+    """Hold a video download back while yt-dlp updates itself. yt-dlp.exe is a
+    PyInstaller program that re-opens its own file by name as it starts, so
+    one started while -U swaps the file reads the new file against the old
+    one's layout and fails ("Failed to extract script from archive")."""
+    shown = False
+    while not (stop.paused or stop.cancelled):
+        try:
+            age = time.time() - YTDLP_UPDATE_LOCK.stat().st_mtime
+        except OSError:
+            return  # no update running
+        if age > YTDLP_UPDATE_WAIT:
+            return  # left behind by an update that died
+        if not shown:
+            job["speed"] = "Waiting for yt-dlp to update…"
+            write_job(job)
+            shown = True
+        time.sleep(0.5)
 
 
 def run_worker(path):
@@ -968,6 +1025,8 @@ def run_worker(path):
     write_job(job, final=True)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
+    if job["kind"] == "video":
+        wait_for_ytdlp_update(job, stop)
     cmd = ytdlp_cmd(job) if job["kind"] == "video" else aria2_cmd(job)
     if ipv6_broken(job["url"]):
         log(f"job {job['id']}: IPv6 doesn't answer for this site, using IPv4")

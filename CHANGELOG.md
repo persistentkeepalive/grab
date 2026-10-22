@@ -2,6 +2,24 @@
 
 What changed in each release of Grab. The newest is at the top.
 
+## Unreleased
+
+### Torrents
+- Fixed: a torrent from a private tracker could be announced to the public
+  trackers Grab adds whenever its own tracker didn't answer, which private
+  trackers ban accounts for. The public trackers are now added to magnet
+  links only; a `.torrent` file uses the trackers it names.
+
+### Windows setup
+- Fixed: a video download that started while the bundled yt-dlp was
+  updating itself could fail with *"Failed to extract script from
+  archive"*. It now waits for the update to finish.
+
+### Downloads
+- A detected stream starts about a second sooner: whether yt-dlp can
+  connect like a browser is now checked again only after yt-dlp changes
+  (or once a week), not before every download.
+
 ## 0.4.0 (2026-10-21)
 
 ### Windows setup
