@@ -236,15 +236,37 @@ async function startTorrents(list, page) {
   return started;
 }
 
-let found = { list: [], page: undefined };
+let found = { list: [], page: undefined, where: '' };
 
-function showFound(list, page, where) {
-  found = { list, page };
+// The list survives the popup closing (it closes as soon as you click the
+// page): kept in memory for this browser session only, for an hour.
+const FOUND_KEY = 'foundTorrents';
+const FOUND_KEEP = 60 * 60 * 1000;
+const sessionStore = ext.storage && ext.storage.session;
+
+function saveFound() {
+  if (!sessionStore) return;
+  const checked = [...$('foundList').querySelectorAll('input:checked')].map((b) => Number(b.dataset.i));
+  const value = $('found').hidden ? null : { ...found, checked, at: Date.now() };
+  (value ? sessionStore.set({ [FOUND_KEY]: value }) : sessionStore.remove(FOUND_KEY)).catch(() => {});
+}
+
+async function restoreFound() {
+  if (!sessionStore) return;
+  let saved;
+  try { saved = (await sessionStore.get(FOUND_KEY))[FOUND_KEY]; } catch { return; }
+  if (!saved || !Array.isArray(saved.list) || !saved.list.length || Date.now() - saved.at > FOUND_KEEP) return;
+  showFound(saved.list, saved.page, saved.where, saved.checked || []);
+}
+
+function showFound(list, page, where, checked = []) {
+  found = { list, page, where };
   const box = $('found');
   const items = $('foundList');
   items.replaceChildren();
   if (!list.length) {
     box.hidden = true;
+    saveFound();
     notice(`No torrents found on ${where}.`);
     return;
   }
@@ -253,6 +275,7 @@ function showFound(list, page, where) {
     const box2 = el('input');
     box2.type = 'checkbox';
     box2.dataset.i = String(i);
+    box2.checked = checked.includes(i);
     box2.onchange = updateFoundButtons;
     const text = el('div');
     text.appendChild(el('div', 'name', t.name));
@@ -276,6 +299,7 @@ function updateFoundButtons() {
   $('foundGo').disabled = !n;
   $('foundGo').textContent = n ? `Download ${n} selected` : 'Download selected';
   $('foundAll').textContent = n === all ? 'Select none' : 'Select all';
+  saveFound();
 }
 
 $('foundAll').onclick = () => {
@@ -289,8 +313,12 @@ $('foundGo').onclick = async () => {
   const picked = checkedFound();
   $('foundGo').disabled = true;
   const started = await startTorrents(picked, found.page);
-  if (started === picked.length) $('found').hidden = true;
-  else updateFoundButtons();
+  if (started === picked.length) {
+    $('found').hidden = true;
+    saveFound();
+  } else {
+    updateFoundButtons();
+  }
 };
 
 // a pasted page link: read it here (with this browser's cookies) and list its torrents
@@ -372,6 +400,7 @@ async function checkSiteAccess() {
 }
 
 (async () => {
+  restoreFound();
   await loadSettings();
   checkSiteAccess();
   if (await checkHelper()) poll();
