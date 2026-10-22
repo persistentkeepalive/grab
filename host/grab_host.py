@@ -56,6 +56,7 @@ if WINDOWS:
     # it first). Then winget's portable-app links; Chrome started before an
     # install doesn't have them on PATH yet
     BUNDLED_BIN = Path(__file__).resolve().parent / "bin"
+    USER_BIN = []
     EXTRA_PATH = [str(LOCAL / "Microsoft" / "WinGet" / "Links")]
     INSTALL_HINT = {"yt-dlp": "run Grab-Setup.exe again, or: winget install yt-dlp.yt-dlp",
                     "aria2c": "run Grab-Setup.exe again, or: winget install aria2.aria2"}
@@ -63,11 +64,15 @@ else:
     STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "grab"
     DOWNLOADS = HOME / "Downloads"
     BUNDLED_BIN = None
-    # Chrome may start us with a minimal PATH; ~/.local/bin and ~/.deno/bin
-    # are where the official yt-dlp and deno installers put them
-    EXTRA_PATH = [str(HOME / ".local/bin"), str(HOME / ".deno/bin"), "/usr/local/bin", "/usr/bin"]
-    INSTALL_HINT = {"yt-dlp": "see INSTALL.md, then run ./install.sh again",
-                    "aria2c": "see INSTALL.md, then run ./install.sh again"}
+    # ~/.local/bin and ~/.deno/bin are where the official yt-dlp and deno
+    # installers put them. They come before the browser's PATH: a desktop
+    # session often doesn't include them, and would find a distro's older
+    # yt-dlp (one that can't connect like a browser) first
+    USER_BIN = [str(HOME / ".local/bin"), str(HOME / ".deno/bin")]
+    # Chrome may also start us with a minimal PATH
+    EXTRA_PATH = ["/usr/local/bin", "/usr/bin"]
+    INSTALL_HINT = {"yt-dlp": "see docs/install.md, then run ./install.sh again",
+                    "aria2c": "see docs/install.md, then run ./install.sh again"}
 
 JOBS_DIR = STATE_DIR / "jobs"
 COOKIES_DIR = STATE_DIR / "cookies"
@@ -114,6 +119,7 @@ def search_path():
     # the bundled tools first: they're the versions Grab was built and tested
     # with, and the copy of yt-dlp that keeps itself up to date
     first = [str(BUNDLED_BIN)] if BUNDLED_BIN and BUNDLED_BIN.is_dir() else []
+    first += [d for d in USER_BIN if os.path.isdir(d)]
     return os.pathsep.join(first + [os.environ.get("PATH", "")] + EXTRA_PATH + saved)
 
 

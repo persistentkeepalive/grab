@@ -134,9 +134,11 @@ Copy-Item (Get-ChildItem $x -Recurse -Filter LICENSE | Select-Object -First 1).F
 (Get-Text "https://raw.githubusercontent.com/denoland/deno/$DenoVersion/LICENSE.md") | Set-Content (Join-Path $lic 'deno-LICENSE.txt') -Encoding UTF8
 (Get-Text "https://raw.githubusercontent.com/yt-dlp/yt-dlp/$YtDlpVersion/LICENSE") | Set-Content (Join-Path $lic 'yt-dlp-LICENSE.txt') -Encoding UTF8
 Copy-Item (Join-Path $Here 'THIRD-PARTY.txt') $lic
+Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $lic 'Grab-LICENSE.txt')
 
 Copy-Item (Join-Path $Root 'host\grab_host.py'), (Join-Path $Root 'host\selftest.py'), (Join-Path $Here 'register.py'), (Join-Path $Here 'grab_host.bat') $Stage
-Copy-Item (Join-Path $Root 'WINDOWS-SETUP.md') $Stage
+# installed as WINDOWS-SETUP.md: the Start menu's activation guide
+Copy-Item (Join-Path $Root 'docs\windows-setup.md') (Join-Path $Stage 'WINDOWS-SETUP.md')
 Copy-Item (Join-Path $Root 'extension') (Join-Path $Stage 'extension') -Recurse
 & $Python -I (Join-Path $Root 'firefox\make_firefox.py') (Join-Path $Root 'extension') (Join-Path $Stage 'extension-firefox') | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'making the Firefox copy failed' }

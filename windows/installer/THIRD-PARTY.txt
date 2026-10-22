@@ -1,3 +1,5 @@
+Grab itself is under the MIT License (Grab-LICENSE.txt).
+
 Grab-Setup.exe includes these programs, unchanged, each under its own license.
 The license texts are in this folder.
 

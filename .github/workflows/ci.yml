@@ -12,7 +12,7 @@ on:
     branches: ['**']
     tags: ['v*']
     paths: ['host/**', 'extension/**', 'firefox/**', 'windows/**', 'tests/**', 'install.sh',
-            'INSTALL.md', 'WINDOWS-SETUP.md', 'CHANGELOG.md', '.github/workflows/windows.yml']
+            'docs/**', 'CHANGELOG.md', '.github/workflows/ci.yml']
   # no pull_request trigger: a PR's branch is already built on push, and
   # Windows minutes count double on a private repo
   workflow_dispatch:
@@ -170,7 +170,7 @@ jobs:
           mkdir -p dist
           # git archive: exactly what's committed, with install.sh's exec bit
           git archive --format=tar.gz --prefix="grab-$V/" -o "dist/grab-$V-linux.tar.gz" HEAD \
-            extension firefox host/grab_host.py host/selftest.py install.sh README.md INSTALL.md CHANGELOG.md ISSUES.md
+            extension firefox host/grab_host.py host/selftest.py install.sh README.md CHANGELOG.md LICENSE docs
           tar -tzvf "dist/grab-$V-linux.tar.gz" | grep -E ' grab-[^/]+/install.sh$' | grep -q '^-rwx' || { echo 'install.sh lost its exec bit'; exit 1; }
           ls -l dist
 
@@ -179,7 +179,7 @@ jobs:
           V: ${{ steps.version.outputs.version }}
         run: |
           sudo apt-get update -q && sudo apt-get install -yq aria2 ffmpeg
-          # with curl_cffi, like the standalone build INSTALL.md recommends
+          # with curl_cffi, like the standalone build docs/install.md recommends
           python3 -m pip install -q --user "yt-dlp[default,curl-cffi]"
           yt-dlp --list-impersonate-targets | grep -i '^chrome' | grep -vqi unavailable
           tar -xzf "dist/grab-$V-linux.tar.gz" -C "$RUNNER_TEMP"
@@ -226,10 +226,10 @@ jobs:
 
           | File | For |
           |---|---|
-          | **Grab-Setup-$v.exe** | Windows 10/11. Everything included; no admin rights. See WINDOWS-SETUP.md. |
-          | **grab-$v-linux.tar.gz** | Linux: unpack somewhere permanent, run \`./install.sh\`. See INSTALL.md. |
+          | **Grab-Setup-$v.exe** | Windows 10/11. Everything included; no admin rights. See docs/windows-setup.md. |
+          | **grab-$v-linux.tar.gz** | Linux: unpack somewhere permanent, run \`./install.sh\`. See docs/install.md. |
 
-          Then add the extension to your browser (INSTALL.md, step 3).
+          Then add the extension to your browser (docs/install.md, step 3).
           EOF
           ls -l dist
           gh release create "$TAG" dist/* --title "Grab $TAG" --notes-file notes.md

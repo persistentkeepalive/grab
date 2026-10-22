@@ -48,7 +48,7 @@ Developers can `git clone` the repo instead; it has the same files, plus
 
 It needs no administrator rights. Everything goes into your own user folder
 (`%LOCALAPPDATA%\Grab`), and it shows up in **Settings → Apps** like any other
-program. [WINDOWS-SETUP.md](WINDOWS-SETUP.md) is the step-by-step guide.
+program. [Windows setup guide](windows-setup.md) is the step-by-step guide.
 
 **Or, from a clone of the repo: `install.cmd`** (for developers)
 

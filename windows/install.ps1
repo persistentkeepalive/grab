@@ -192,6 +192,6 @@ Last step, in your browser:
     2. Click "Load unpacked" and choose:
          $Dest\extension
     3. The ID should read $ExtId.
-  Firefox: load $Dest\extension-firefox (see "Firefox" in INSTALL.md).
+  Firefox: load $Dest\extension-firefox (see "Firefox" in docs\install.md).
   If the browser was open while this ran, restart it once so it sees the new tools.
 "@ 'White'
