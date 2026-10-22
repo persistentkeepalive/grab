@@ -812,17 +812,22 @@ def aria2_cmd(job):
         cmd += ["--follow-torrent=mem", "--seed-time=0", "--bt-stop-timeout=600",
                 f"--dht-file-path={STATE_DIR / 'dht.dat'}", f"--dht-file-path6={STATE_DIR / 'dht6.dat'}"]
         # Finding peers. Without an entry point aria2's DHT stays empty until a
-        # tracker answers, so a magnet whose trackers are dead never starts;
-        # the extra trackers cover dead or missing ones. More peers, and
-        # looking for more until it's fast (default: stop at 50 KB/s).
-        # Measured on a hash-only magnet: never started -> 7 MiB/s.
+        # tracker answers, so a magnet whose trackers are dead never starts.
+        # More peers, and looking for more until it's fast (default: stop at
+        # 50 KB/s). Measured on a hash-only magnet: never started -> 7 MiB/s.
+        # (aria2 leaves DHT alone for a torrent marked private by itself.)
         cmd += ["--dht-entry-point=router.bittorrent.com:6881", "--enable-dht6=true",
                 "--dht-entry-point6=dht.transmissionbt.com:6881",
-                "--bt-tracker=" + ",".join(public_trackers()),
                 "--bt-max-peers=200", "--bt-request-peer-speed-limit=10M",
                 # data from the first seconds, instead of writing out the
                 # whole file first (Windows' default)
                 "--file-allocation=none"]
+        # The public trackers cover a magnet's dead or missing ones; magnets
+        # only. A .torrent file names its own trackers, and aria2 would
+        # announce a private torrent to these whenever its own tracker
+        # doesn't answer, which private trackers ban accounts for.
+        if job["url"].lower().startswith("magnet:"):
+            cmd += ["--bt-tracker=" + ",".join(public_trackers())]
     else:
         # a link to a .torrent (or a metalink) is saved as that file; only a
         # torrent download, started on purpose, joins a swarm
