@@ -2,7 +2,7 @@
 
 What changed in each release of Grab. The newest is at the top.
 
-## Unreleased
+## 0.4.1 (2026-10-22)
 
 ### Look
 - **A cleaner, flat design** in the popup and on the Download button, set in
