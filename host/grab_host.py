@@ -1115,6 +1115,12 @@ def run_worker(path):
         job["status"] = "paused"
     elif stop.cancelled:
         job["status"] = "cancelled"
+    elif rc == 0 and job["kind"] != "video" and not job.get("file"):
+        # aria2 always says "Download complete" when it finishes. Without
+        # that it was stopped from outside: a program closed by the setup
+        # during an update (or by Task Manager) also ends with exit code 0
+        job["status"] = "error"
+        job["error"] = "The download stopped before it finished. Press Retry to carry on."
     elif rc == 0 and job.get("file") and not Path(job["file"]).exists():
         job["status"] = "error"
         job["error"] = "finished, but the file isn't there any more"
