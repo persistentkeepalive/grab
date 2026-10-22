@@ -25,6 +25,10 @@ What changed in each release of Grab. The newest is at the top.
   archive"*. It now waits for the update to finish.
 
 ### Downloads
+- Fixed: a file or torrent download that was stopped from outside (closed
+  by the setup during an update, or in Task Manager) could show as
+  **done at 100%** with only part of the file. It now shows as stopped,
+  and **Retry** carries on from where it was.
 - A detected stream starts about a second sooner: whether yt-dlp can
   connect like a browser is now checked again only after yt-dlp changes
   (or once a week), not before every download.
