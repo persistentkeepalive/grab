@@ -733,17 +733,42 @@ def ytdlp_cmd(job):
     return cmd + ["--", job["url"]]
 
 
+IMPERSONATE_CHECK = STATE_DIR / "impersonate.json"
+
+
 def can_impersonate():
     """Whether this yt-dlp can look like Chrome on the wire (it needs curl_cffi,
-    which the official builds and Grab-Setup's copy have; distro packages may not)."""
+    which the official builds and Grab-Setup's copy have; distro packages may not).
+    Asking yt-dlp takes a second or more, so the answer is kept until that
+    yt-dlp file changes (an update), or for a week."""
+    exe = which("yt-dlp")
+    if not exe:
+        return False
     try:
-        r = subprocess.run([which("yt-dlp"), "--list-impersonate-targets"], stdin=subprocess.DEVNULL,
+        st = Path(exe).stat()
+        key = [str(Path(exe).resolve()), st.st_size, st.st_mtime]
+    except OSError:
+        return False
+    try:
+        seen = json.loads(IMPERSONATE_CHECK.read_text(encoding="utf-8"))
+        if seen["key"] == key and time.time() - seen["checked"] < 7 * 86400:
+            return seen["ok"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        r = subprocess.run([exe, "--list-impersonate-targets"], stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                            errors="replace", timeout=60, creationflags=NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    return any(l.lstrip().lower().startswith("chrome") and "unavailable" not in l.lower()
-               for l in r.stdout.splitlines())
+        return False  # not kept: try again next time
+    ok = any(l.lstrip().lower().startswith("chrome") and "unavailable" not in l.lower()
+             for l in r.stdout.splitlines())
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        IMPERSONATE_CHECK.write_text(json.dumps({"key": key, "ok": ok, "checked": time.time()}), encoding="utf-8")
+    except OSError:
+        pass
+    return ok
 
 
 # Public trackers added to every torrent: a magnet often names none, or ones

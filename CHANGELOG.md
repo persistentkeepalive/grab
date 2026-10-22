@@ -15,6 +15,12 @@ What changed in each release of Grab. The newest is at the top.
   updating itself could fail with *"Failed to extract script from
   archive"*. It now waits for the update to finish.
 
+### Downloads
+- A detected stream starts about a second sooner: whether yt-dlp can
+  connect like a browser is now checked again only after yt-dlp changes
+  (or once a week) instead
+  of before every download.
+
 ## 0.4.0 (2026-10-21)
 
 ### Windows setup
