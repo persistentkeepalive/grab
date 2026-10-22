@@ -18,8 +18,7 @@ What changed in each release of Grab. The newest is at the top.
 ### Downloads
 - A detected stream starts about a second sooner: whether yt-dlp can
   connect like a browser is now checked again only after yt-dlp changes
-  (or once a week) instead
-  of before every download.
+  (or once a week), not before every download.
 
 ## 0.4.0 (2026-10-21)
 
