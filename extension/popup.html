@@ -3,51 +3,78 @@
 <head>
 <meta charset="utf-8">
 <style>
+  @font-face { font-family: "IBM Plex Sans"; font-weight: 400; font-display: block; src: url("fonts/ibm-plex-sans-latin-400.woff2") format("woff2"); }
+  @font-face { font-family: "IBM Plex Sans"; font-weight: 600; font-display: block; src: url("fonts/ibm-plex-sans-latin-600.woff2") format("woff2"); }
   :root {
-    --bg: #ffffff; --fg: #18181b; --muted: #71717a; --line: #e4e4e7; --card: #f4f4f5;
-    --accent: #2563eb; --ok: #16a34a; --bad: #dc2626;
+    --panel: #ffffff; --raised: #f6f7f9; --hover: #eceef2;
+    --fg: #15171c; --muted: #646b78; --line: #e3e5ea;
+    --accent: #2563eb; --ok: #16a34a; --bad: #dc2626; --warn: #d97706;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #18181b; --fg: #f4f4f5; --muted: #a1a1aa; --line: #3f3f46; --card: #27272a; }
+    :root {
+      --panel: #17191e; --raised: #1f2228; --hover: #2a2e36;
+      --fg: #eceef2; --muted: #9aa0ab; --line: #2a2d34;
+      --accent: #3b82f6; --ok: #22c55e; --bad: #ef4444; --warn: #f59e0b;
+    }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; width: 380px; background: var(--bg); color: var(--fg); font: 13px/1.35 system-ui, sans-serif; }
+  body { margin: 0; width: 380px; background: var(--panel); color: var(--fg); font: 13px/1.45 "IBM Plex Sans", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  button { font: inherit; color: inherit; background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button:hover { background: var(--hover); }
+  button:disabled { opacity: .5; cursor: default; background: var(--raised); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { filter: brightness(1.08); }
+  button.primary:disabled { background: var(--accent); filter: none; }
   header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
-  header h1 { font-size: 14px; margin: 0; flex: 1; }
-  button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; cursor: pointer; }
-  button:hover { border-color: var(--accent); }
-  .status { padding: 8px 12px; font-size: 12px; color: var(--muted); }
+  header h1 { font-size: 15px; font-weight: 600; margin: 0; flex: 1; letter-spacing: -.01em; }
+  .status { padding: 8px 12px 0; font-size: 12px; color: var(--muted); }
   .status.bad { color: var(--bad); }
-  #jobs { max-height: 340px; overflow-y: auto; }
-  .empty { padding: 20px 12px; color: var(--muted); text-align: center; }
-  .job { padding: 9px 12px; border-bottom: 1px solid var(--line); }
+  .status button { margin-left: 6px; padding: 1px 8px; font-size: 12px; }
+  #notice { padding-bottom: 2px; }
+
+  .tabs { display: flex; gap: 2px; margin: 8px 12px 0; padding: 2px; border-radius: 7px; background: var(--raised); border: 1px solid var(--line); }
+  .tabs button { flex: 1; border: 0; background: none; color: var(--muted); padding: 4px; border-radius: 5px; }
+  .tabs button:hover { color: var(--fg); background: none; }
+  .tabs button[aria-selected="true"] { background: var(--panel); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.12), 0 0 0 1px var(--line); }
+  .panel { padding: 4px 0 0; }
+  .panel[hidden] { display: none; }
+
+  #jobs { max-height: 360px; overflow-y: auto; }
+  .empty { padding: 24px 16px; color: var(--muted); text-align: center; }
+  .job { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .job:last-child { border-bottom: 0; }
   .job .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .job .meta { display: flex; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 3px; align-items: center; }
+  .job .meta { display: flex; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 6px; align-items: center; }
   .job .meta .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .job .meta button { padding: 1px 7px; font-size: 12px; }
-  .bar { height: 4px; background: var(--card); border-radius: 2px; margin-top: 5px; overflow: hidden; }
-  .bar > div { height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+  .job .meta button { padding: 1px 9px; font-size: 12px; }
+  .bar { height: 4px; background: var(--raised); border-radius: 2px; margin-top: 7px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--line); }
+  .bar > div { height: 100%; background: var(--accent); width: 0; border-radius: inherit; transition: width .3s; }
   .job.done .bar > div { background: var(--ok); }
   .job.error .bar > div { background: var(--bad); }
-  .job.paused .bar > div { background: #d97706; }
-  .job .err { color: var(--bad); font-size: 12px; margin-top: 3px; word-break: break-word; }
-  details { border-top: 1px solid var(--line); padding: 8px 12px 12px; }
-  summary { cursor: pointer; color: var(--muted); }
-  label { display: block; margin-top: 10px; }
+  .job.paused .bar > div { background: var(--warn); }
+  .job .err { color: var(--bad); font-size: 12px; margin-top: 4px; word-break: break-word; }
+
+  .section { padding: 8px 12px 12px; }
+  label { display: block; margin-top: 12px; }
+  label:first-child { margin-top: 4px; }
   .row { display: flex; gap: 6px; margin-top: 8px; }
-  .row input { flex: 1; min-width: 0; font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px; }
-  select, textarea { width: 100%; font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px; margin-top: 4px; }
+  input[type="text"], select, textarea { font: inherit; color: var(--fg); background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+  input[type="text"]:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 0; border-color: var(--accent); }
+  .row input { flex: 1; min-width: 0; }
+  select, textarea { width: 100%; margin-top: 4px; }
   textarea { height: 80px; resize: vertical; font-family: ui-monospace, monospace; font-size: 12px; }
-  .hint { color: var(--muted); font-size: 11.5px; margin-top: 3px; }
-  .found-head { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--muted); font-size: 12px; }
+  input[type="checkbox"] { accent-color: var(--accent); }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .found-head { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--muted); font-size: 12px; }
   .found-head .grow { flex: 1; }
-  .found-head button { padding: 1px 7px; font-size: 12px; }
+  .found-head button { padding: 1px 8px; font-size: 12px; }
   #foundList { max-height: 220px; overflow-y: auto; margin-top: 6px; border: 1px solid var(--line); border-radius: 6px; }
   #foundList label { display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 6px 8px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  #foundList label:hover { background: var(--raised); }
   #foundList label:last-child { border-bottom: 0; }
-  #foundList input { margin-top: 2px; flex: none; }
+  #foundList input { margin-top: 3px; flex: none; }
   #foundList .name { word-break: break-word; }
-  #foundList .info { color: var(--muted); font-size: 11.5px; }
+  #foundList .info { color: var(--muted); font-size: 12px; }
   #foundGo, #torrentTab { flex: 1; }
 </style>
 </head>
@@ -63,12 +90,21 @@
     Grab isn't allowed on websites yet, so it can't show its button.
     <button id="grant">Allow</button>
   </div>
-  <div id="jobs"></div>
-  <details id="torrentBox">
-    <summary>Torrents</summary>
+
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tab-downloads" aria-controls="panel-downloads" aria-selected="true">Downloads</button>
+    <button role="tab" id="tab-torrents" aria-controls="panel-torrents" aria-selected="false">Torrents</button>
+    <button role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false">Settings</button>
+  </div>
+
+  <div class="panel" id="panel-downloads" role="tabpanel" aria-labelledby="tab-downloads">
+    <div id="jobs"></div>
+  </div>
+
+  <div class="panel section" id="panel-torrents" role="tabpanel" aria-labelledby="tab-torrents" hidden>
     <div class="row">
       <input id="torrentUrl" type="text" placeholder="Magnet, .torrent link, or a page with torrents" spellcheck="false" autocomplete="off">
-      <button id="torrentGo">Go</button>
+      <button id="torrentGo" class="primary">Go</button>
     </div>
     <div class="row"><button id="torrentTab">Find torrents on this tab</button></div>
     <div id="found" hidden>
@@ -77,12 +113,12 @@
         <button id="foundAll">Select all</button>
       </div>
       <div id="foundList"></div>
-      <div class="row"><button id="foundGo" disabled>Download selected</button></div>
+      <div class="row"><button id="foundGo" class="primary" disabled>Download selected</button></div>
     </div>
     <div class="hint">Paste a page link, or open the page and use <b>Find torrents on this tab</b> (that also works on pages that need a login). You can also right-click a torrent link → <b>Download torrent</b>. Torrents come from other people's computers, which see your IP address, and pieces are shared with them while it downloads. Grab stops sharing as soon as the download is done. Only download what you're allowed to.</div>
-  </details>
-  <details>
-    <summary>Settings</summary>
+  </div>
+
+  <div class="panel section" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
     <label><input type="checkbox" id="menu"> Show quality menu (off = always best)</label>
     <label>Use my browser login for downloads
       <select id="cookies">
@@ -104,7 +140,7 @@
       <textarea id="blocklist" spellcheck="false"></textarea>
       <div class="hint">Subdomains included. Reload open tabs after changing.</div>
     </label>
-  </details>
+  </div>
   <script src="torrent-scan.js"></script>
   <script src="popup.js"></script>
 </body>

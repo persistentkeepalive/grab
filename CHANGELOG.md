@@ -4,11 +4,20 @@ What changed in each release of Grab. The newest is at the top.
 
 ## Unreleased
 
+### Look
+- **A cleaner, flat design** in the popup and on the Download button, set in
+  IBM Plex Sans (bundled with the extension, so nothing loads from the web).
+- The popup's **Downloads, Torrents and Settings** are tabs now, and it
+  opens on the one you used last. Starting torrents switches to Downloads.
+- The **Download button over videos** is smaller, and its menu more compact.
+
 ### Torrents
 - Fixed: a torrent from a private tracker could be announced to the public
   trackers Grab adds whenever its own tracker didn't answer, which private
   trackers ban accounts for. The public trackers are now added to magnet
   links only; a `.torrent` file uses the trackers it names.
+- The torrents found on a page stay listed, with your ticks, when the popup
+  closes (for up to an hour, or until the browser closes).
 
 ### Windows setup
 - Fixed: a video download that started while the bundled yt-dlp was
