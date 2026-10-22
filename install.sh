@@ -8,7 +8,7 @@
 # Copies host/ to ~/.local/share/grab/ and registers the helper with the
 # browsers as native messaging host "local.grab", allowed for the Grab
 # extension only. Re-running is safe and updates the helper; a changed
-# registration file is backed up before it is replaced. See INSTALL.md.
+# registration file is backed up before it is replaced. See docs/install.md.
 set -euo pipefail
 
 HOST_NAME=local.grab
@@ -46,6 +46,10 @@ done
 for b in "${ALL_BROWSERS[@]}"; do
   if [[ -d "$(dirname "${BROWSER_DIRS[$b]}")" ]]; then browsers+=("$b"); fi
 done
+# Newer Firefox keeps its profile under ~/.config/mozilla when there's no
+# ~/.mozilla, yet still reads helpers from ~/.mozilla/native-messaging-hosts
+# (creating that folder doesn't move the profile)
+if [[ -d "${XDG_CONFIG_HOME:-$HOME/.config}/mozilla/firefox" ]]; then browsers+=(firefox); fi
 # drop duplicates, keep order
 mapfile -t browsers < <(printf '%s\n' "${browsers[@]}" | awk '!seen[$0]++')
 
@@ -176,5 +180,5 @@ Next, in Chrome, Edge, Brave, Opera or Vivaldi: open the extensions page
 and pick:  $SRC_DIR/extension
 Keep that folder where it is; the browser loads the extension from there.
 The extension ID should read $EXT_ID. Reload any tabs that were already open.
-Firefox: load $DEST_DIR/extension-firefox (see "Firefox" in INSTALL.md).
+Firefox: load $DEST_DIR/extension-firefox (see "Firefox" in docs/install.md).
 EOF
