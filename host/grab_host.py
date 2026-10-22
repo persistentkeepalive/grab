@@ -926,6 +926,8 @@ def aria2_hint(tail):
 
 YTDLP_UPDATE_STAMP = STATE_DIR / "ytdlp-update"
 YTDLP_UPDATE_EVERY = 24 * 3600
+YTDLP_UPDATE_LOCK = STATE_DIR / "ytdlp-updating"
+YTDLP_UPDATE_WAIT = 150  # longer than the update's own 120 s timeout
 
 
 def maybe_update_ytdlp():
@@ -946,12 +948,37 @@ def maybe_update_ytdlp():
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         YTDLP_UPDATE_STAMP.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
         cmd = [exe, "-U"] + (["--force-ipv4"] if ipv6_broken("https://github.com/") else [])
-        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
+        # downloads that start meanwhile wait for this (wait_for_ytdlp_update)
+        YTDLP_UPDATE_LOCK.write_text(str(os.getpid()), encoding="utf-8")
+        try:
+            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
+        finally:
+            YTDLP_UPDATE_LOCK.unlink(missing_ok=True)
         log("yt-dlp -U: " + " | ".join(l for l in r.stdout.splitlines() if l.strip())[-300:])
     except (OSError, subprocess.TimeoutExpired) as e:
         # e.g. offline; tomorrow then
         log(f"yt-dlp -U failed: {e!r}")
+
+
+def wait_for_ytdlp_update(job, stop):
+    """Hold a video download back while yt-dlp updates itself. yt-dlp.exe is a
+    PyInstaller program that re-opens its own file by name as it starts, so
+    one started while -U swaps the file reads the new file against the old
+    one's layout and fails ("Failed to extract script from archive")."""
+    shown = False
+    while not (stop.paused or stop.cancelled):
+        try:
+            age = time.time() - YTDLP_UPDATE_LOCK.stat().st_mtime
+        except OSError:
+            return  # no update running
+        if age > YTDLP_UPDATE_WAIT:
+            return  # left behind by an update that died
+        if not shown:
+            job["speed"] = "Waiting for yt-dlp to update…"
+            write_job(job)
+            shown = True
+        time.sleep(0.5)
 
 
 def run_worker(path):
@@ -973,6 +1000,8 @@ def run_worker(path):
     write_job(job, final=True)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
+    if job["kind"] == "video":
+        wait_for_ytdlp_update(job, stop)
     cmd = ytdlp_cmd(job) if job["kind"] == "video" else aria2_cmd(job)
     if ipv6_broken(job["url"]):
         log(f"job {job['id']}: IPv6 doesn't answer for this site, using IPv4")

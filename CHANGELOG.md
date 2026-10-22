@@ -10,6 +10,11 @@ What changed in each release of Grab. The newest is at the top.
   trackers ban accounts for. The public trackers are now added to magnet
   links only; a `.torrent` file uses the trackers it names.
 
+### Windows setup
+- Fixed: a video download that started while the bundled yt-dlp was
+  updating itself could fail with *"Failed to extract script from
+  archive"*. It now waits for the update to finish.
+
 ## 0.4.0 (2026-10-21)
 
 ### Windows setup
