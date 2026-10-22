@@ -193,6 +193,8 @@ def check(cond, what):
 
 
 def same_file(path, body):
+    if not path:
+        return False  # a job that ended without a file: a FAIL, not a crash
     p = Path(path)
     return p.is_file() and hashlib.sha256(p.read_bytes()).digest() == hashlib.sha256(body).digest()
 
