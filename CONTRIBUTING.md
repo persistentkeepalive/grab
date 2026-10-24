@@ -62,15 +62,32 @@ shellcheck install.sh
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every push that touches the code:
+`.github/workflows/ci.yml` runs on every pull request (forks included), and
+on `main` and release tags:
 
-- **Windows:** builds `Grab-Setup.exe` with `build.ps1`, installs it over the
-  previous release, runs the end-to-end test (including a re-install during
-  a download) and uninstalls it, checking that the download list is kept.
-- **Linux:** packs `grab-<version>-linux.tar.gz`, installs from it with
-  `install.sh` and runs the same end-to-end test.
+- **Windows (`build`):** builds `Grab-Setup.exe` with `build.ps1`, installs it
+  over the previous release, runs the end-to-end test (including a re-install
+  during a download) and uninstalls it, checking that the download list is
+  kept.
+- **Linux (`packages`):** packs `grab-<version>-linux.tar.gz`, installs from
+  it with `install.sh` and runs the same end-to-end test.
 
-The built files are under each run's **Artifacts**.
+The built files are under each run's **Artifacts**. `build` and `packages`
+are the checks a pull request needs to pass.
+
+`.github/workflows/security.yml` runs on every pull request, on `main` and
+weekly:
+
+- **Secrets:** gitleaks scans the whole history (`.gitleaks.toml` lists the
+  one known false positive). To run it locally:
+  `gitleaks git --config .gitleaks.toml .`
+- **CodeQL** scans the JavaScript, Python and workflows (public repository
+  only).
+
+Workflows run with a read-only token; only the release job gets write
+access. Actions are pinned to a commit with the version in a comment
+(`uses: actions/checkout@<sha> # v4.4.0`). Dependabot opens a weekly pull
+request to update them; keep that form for new actions.
 
 ## Building the Windows setup
 
@@ -96,7 +113,8 @@ helper's self-test against the staged files and writes
    ```
 
 CI builds and tests both packages and publishes one release with
-`Grab-Setup-<version>.exe`, `grab-<version>-linux.tar.gz`, and that
+`Grab-Setup-<version>.exe`, `grab-<version>-linux.tar.gz`, their
+`SHA256SUMS`, build provenance for both (public repository only), and that
 changelog section as its notes.
 
 ## Conventions
