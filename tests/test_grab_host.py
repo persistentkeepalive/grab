@@ -87,7 +87,7 @@ def test_stream_headers_ignores_non_dicts():
     assert gh.stream_headers(None) == {}
 
 
-@pytest.mark.parametrize("job_id", ["../../etc/passwd", "ABCDEF123456", "abc", "", None, "a" * 13, "0123456789ab/"])
+@pytest.mark.parametrize("job_id", ["../../etc/hosts", "ABCDEF123456", "abc", "", None, "a" * 13, "0123456789ab/"])
 def test_job_path_rejects_anything_but_an_id(job_id):
     with pytest.raises(ValueError):
         gh.job_path(job_id)
