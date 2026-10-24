@@ -126,12 +126,16 @@ helper's self-test against the staged files and writes
 
 ## Releasing
 
-1. On `main`, set `version` in `extension/manifest.json`.
+1. On a branch (`release-<version>`), set the version in **both**
+   `extension/manifest.json` and `VERSION` in `host/grab_host.py` (a unit
+   test fails if they differ; the popup uses it to spot a helper that wasn't
+   updated with the extension).
 2. In `CHANGELOG.md`, rename `## Unreleased` to `## <version> (<date>)`.
-3. Commit, then push a matching tag:
+3. Open a pull request and merge it once CI is green.
+4. On the updated `main`, push a matching tag (only the maintainer can):
 
    ```sh
-   git tag v0.4.1 && git push origin v0.4.1
+   git tag -a v0.4.2 -m "Grab 0.4.2" && git push origin v0.4.2
    ```
 
 CI builds and tests both packages and publishes one release with

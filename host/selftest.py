@@ -40,7 +40,7 @@ def check(cmd):
         return 1
     reply = json.loads(out[4:])
     missing = [name for key, name in (("ytdlp", "yt-dlp"), ("aria2", "aria2"), ("ffmpeg", "ffmpeg")) if not reply.get(key)]
-    print(f"helper OK ({reply.get('platform')}), saving to {reply.get('outDir')}")
+    print(f"helper {reply.get('version', '(no version)')} OK ({reply.get('platform')}), saving to {reply.get('outDir')}")
     if missing:
         print("missing tools: " + ", ".join(missing))
         return 1

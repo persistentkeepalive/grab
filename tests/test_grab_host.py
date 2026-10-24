@@ -370,7 +370,29 @@ def test_start_without_the_tool(monkeypatch):
     assert r["ok"] is False and "yt-dlp is not installed" in r["error"]
 
 
+# ---------- the log ----------
+
+def test_log_rotates_past_its_limit(monkeypatch, state):
+    monkeypatch.setattr(gh, "LOG_MAX", 100)
+    for i in range(10):
+        gh.log(f"line {i} " + "x" * 20)
+    old, current = (state / "host.log.1").read_text(encoding="utf-8"), gh.LOG.read_text(encoding="utf-8")
+    assert "line 9" in current and "line 9" not in old  # the newest lines stay in host.log
+    assert "line 0" not in old + current                # only one old copy is kept
+    assert len(old) <= 100 + 50 and len(current) <= 100 + 50  # one line past the limit at most
+    assert sorted(p.name for p in state.iterdir()) == ["host.log", "host.log.1"]
+
+
 # ---------- release consistency ----------
+
+def test_helper_version_matches_the_extension():
+    manifest = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))
+    assert gh.VERSION == manifest["version"], "bump VERSION in host/grab_host.py with the manifest"
+
+
+def test_ping_reports_the_version(monkeypatch):
+    monkeypatch.setattr(gh, "which", lambda name: None)
+    assert gh.cmd_ping({})["version"] == gh.VERSION
 
 def test_firefox_manifest(tmp_path):
     out = tmp_path / "ff"

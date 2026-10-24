@@ -158,6 +158,11 @@ async function checkHelper() {
     s.textContent = res.platform === 'windows'
       ? `Missing: ${missing.join(', ')} — run Grab-Setup (or windows\\install.cmd) again, then restart the browser`
       : `Missing: ${missing.join(', ')} — see docs/install.md, then run ./install.sh again`;
+  } else if (res.version !== ext.runtime.getManifest().version) {
+    // one was updated without the other (a helper before 0.4.2 sends no version)
+    s.className = 'status bad';
+    s.textContent = `Grab's helper is ${res.version ? `version ${res.version}` : 'an older version'}, the extension ${ext.runtime.getManifest().version} — `
+      + (res.platform === 'windows' ? 'run the newest Grab-Setup' : 'run ./install.sh from the newest version');
   } else {
     s.className = 'status';
     s.textContent = `Saving to ${res.outDir}`;
