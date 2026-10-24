@@ -253,6 +253,8 @@ function imageFilename(url, type) {
   try {
     base = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'image');
   } catch { /* keep default */ }
+  // control characters aren't allowed in file names
+  // eslint-disable-next-line no-control-regex
   base = base.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^[.\s]+/, '').slice(0, 120) || 'image';
   const suffix = EXT_FOR_TYPE[type];
   if (suffix && !new RegExp(`\\.(${suffix}|jpeg)$`, 'i').test(base)) {

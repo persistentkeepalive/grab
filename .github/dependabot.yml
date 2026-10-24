@@ -11,3 +11,14 @@ updates:
         patterns: ['*']
     commit-message:
       prefix: CI
+  # the development tools in package.json (ESLint, addons-linter); the
+  # extension itself has no dependencies
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      dev-tools:
+        patterns: ['*']
+    commit-message:
+      prefix: Dev tools

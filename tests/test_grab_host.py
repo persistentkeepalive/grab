@@ -1,0 +1,382 @@
+"""Unit tests for the helper's own logic: input checks, the cookie file, file
+names, the yt-dlp and aria2 command lines, output parsing and the caches.
+No downloads, no browser; tests/e2e_helper.py covers those.
+
+    python -m pytest tests
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "host"))
+import grab_host as gh  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(autouse=True)
+def state(tmp_path, monkeypatch):
+    """Every test gets its own empty state and downloads folders."""
+    st = tmp_path / "state"
+    for name, value in {
+        "STATE_DIR": st, "JOBS_DIR": st / "jobs", "COOKIES_DIR": st / "cookies", "LOG": st / "host.log",
+        "IMPERSONATE_CHECK": st / "impersonate.json", "YTDLP_UPDATE_STAMP": st / "ytdlp-update",
+        "YTDLP_UPDATE_LOCK": st / "ytdlp-updating", "OUT_DIR": tmp_path / "out",
+    }.items():
+        monkeypatch.setattr(gh, name, value)
+    return st
+
+
+# ---------- what the helper accepts from the browser ----------
+
+@pytest.mark.parametrize("url,ok", [
+    ("https://example.com/v.mp4", True),
+    ("http://example.com/", True),
+    ("ftp://example.com/a", False),
+    ("javascript:alert(1)", False),
+    ("file:///etc/passwd", False),
+    ("https://example.com/\r\nX-Evil: 1", False),
+    ("https://example.com/\0", False),
+    ("https://" + "a" * 8200, False),
+    (None, False),
+    (42, False),
+])
+def test_valid_url(url, ok):
+    assert bool(gh.valid_url(url)) is ok
+
+
+@pytest.mark.parametrize("url,ok", [
+    ("magnet:?xt=urn:btih:" + "a" * 40 + "&dn=x", True),
+    ("magnet:?xt=urn:btmh:1220" + "b" * 64, True),
+    ("magnet:?dn=no-hash", False),
+    ("magnet:?xt=urn:btih:" + "a" * 40 + "\n", False),
+    ("https://example.com/x.torrent", True),
+    ("ftp://example.com/x.torrent", False),
+])
+def test_valid_torrent(url, ok):
+    assert gh.valid_torrent(url) is ok
+
+
+def test_torrent_title():
+    assert gh.torrent_title("magnet:?xt=urn:btih:" + "a" * 40 + "&dn=Sintel%202010") == "Sintel 2010"
+    assert gh.torrent_title("magnet:?xt=urn:btih:" + "a" * 40) == ""
+    assert gh.torrent_title("https://example.com/files/Big%20Buck.torrent") == "Big Buck"
+
+
+def test_stream_headers_keeps_only_safe_known_headers():
+    got = gh.stream_headers({
+        "origin": "https://player.example", "REFERER": "https://player.example/",
+        "User-Agent": "UA/1.0", "Cookie": "secret=1", "X-Evil": "1",
+        "Host": "other.example",
+    })
+    assert got == {"Origin": "https://player.example", "Referer": "https://player.example/", "User-Agent": "UA/1.0"}
+
+
+@pytest.mark.parametrize("value", ["a\r\nX-Evil: 1", "a\nb", "a\0", "", "x" * 2048, 5, None])
+def test_stream_headers_drops_bad_values(value):
+    assert gh.stream_headers({"Origin": value}) == {}
+
+
+def test_stream_headers_ignores_non_dicts():
+    assert gh.stream_headers(["Origin", "x"]) == {}
+    assert gh.stream_headers(None) == {}
+
+
+@pytest.mark.parametrize("job_id", ["../../etc/passwd", "ABCDEF123456", "abc", "", None, "a" * 13, "0123456789ab/"])
+def test_job_path_rejects_anything_but_an_id(job_id):
+    with pytest.raises(ValueError):
+        gh.job_path(job_id)
+
+
+def test_job_path_accepts_an_id(state):
+    assert gh.job_path("0123456789ab") == state / "jobs" / "0123456789ab.json"
+
+
+def test_login_setting():
+    assert gh.login_setting("video", {"cookies": "firefox"}) == "firefox"
+    assert gh.login_setting("video", {"cookies": "this"}) == "this"
+    assert gh.login_setting("video", {"cookies": "netscape"}) is None
+    # aria2 can't read a browser's own cookie file
+    assert gh.login_setting("file", {"cookies": "firefox"}) == ""
+    assert gh.login_setting("torrent", {"cookies": "this"}) == "this"
+
+
+# ---------- the cookie file (a security boundary) ----------
+
+def cookie(**kw):
+    c = {"domain": "example.com", "hostOnly": True, "path": "/", "secure": True, "expires": 0,
+         "name": "SESS", "value": "abc"}
+    c.update(kw)
+    return c
+
+
+def cookie_lines(job_id="0123456789ab"):
+    return [l for l in gh.cookie_path(job_id).read_text(encoding="utf-8").splitlines() if not l.startswith("#")]
+
+
+def test_cookie_file_format():
+    n = gh.write_cookie_file("0123456789ab", [cookie(), cookie(domain=".example.org", hostOnly=False, secure=False,
+                                                             expires=1999999999, name="b", value="2")])
+    assert n == 2
+    assert cookie_lines() == [
+        "example.com\tFALSE\t/\tTRUE\t0\tSESS\tabc",
+        ".example.org\tTRUE\t/\tFALSE\t1999999999\tb\t2",
+    ]
+
+
+@pytest.mark.parametrize("bad", [
+    {"value": "a\tb"}, {"value": "a\nexample.com\tFALSE\t/\tFALSE\t0\tinjected\t1"}, {"name": ""},
+    {"name": "a\rb"}, {"domain": "evil.com\t"}, {"domain": "../x"}, {"domain": None}, {"path": "/\n"},
+])
+def test_cookie_file_drops_unsafe_cookies(bad):
+    assert gh.write_cookie_file("0123456789ab", [cookie(**bad)]) == 0
+    assert cookie_lines() == []
+
+
+def test_cookie_file_survives_junk():
+    assert gh.write_cookie_file("0123456789ab", "not a list") == 0
+    assert gh.write_cookie_file("0123456789ab", [None, 5, "x", cookie(expires="soon")]) == 1
+    assert cookie_lines()[0].split("\t")[4] == "0"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_cookie_file_is_private():
+    gh.write_cookie_file("0123456789ab", [cookie()])
+    assert gh.cookie_path("0123456789ab").stat().st_mode & 0o777 == 0o600
+    assert gh.COOKIES_DIR.stat().st_mode & 0o777 == 0o700
+
+
+# ---------- file names ----------
+
+def test_output_template_for_known_sites():
+    assert gh.output_template({"stream": False, "title": "x", "id": "0123456789ab"}) == "%(title).150B [%(id)s].%(ext)s"
+
+
+def test_output_template_for_streams_is_safe():
+    t = gh.output_template({"stream": True, "title": 'a/b\\c:d*e?"f<g>h|i 100%\x01', "id": "0123456789ab"})
+    assert t == "a_b_c_d_e__f_g_h_i 100%%_ [012345].%(ext)s"
+    assert gh.output_template({"stream": True, "title": " .. ", "id": "0123456789ab"}).startswith("video [")
+
+
+# ---------- yt-dlp ----------
+
+def video_job(**kw):
+    job = {"id": "0123456789ab", "kind": "video", "url": "https://cdn.example/master.m3u8",
+           "page": "https://site.example/watch", "title": "t", "quality": "best", "cookies": "",
+           "stream": True, "headers": {}}
+    job.update(kw)
+    return job
+
+
+@pytest.fixture
+def no_impersonate(monkeypatch):
+    monkeypatch.setattr(gh, "can_impersonate", lambda: False)
+
+
+def test_ytdlp_cmd_ends_with_the_url_after_double_dash(no_impersonate):
+    cmd = gh.ytdlp_cmd(video_job())
+    assert cmd[-2:] == ["--", "https://cdn.example/master.m3u8"]
+
+
+def test_ytdlp_cmd_referer_from_page_without_headers(no_impersonate):
+    cmd = gh.ytdlp_cmd(video_job())
+    assert cmd[cmd.index("--referer") + 1] == "https://site.example/watch"
+    assert "--impersonate" not in cmd
+
+
+def test_ytdlp_cmd_uses_the_players_headers(monkeypatch):
+    monkeypatch.setattr(gh, "can_impersonate", lambda: True)
+    cmd = gh.ytdlp_cmd(video_job(headers={"Origin": "https://p.example", "Referer": "https://p.example/",
+                                          "User-Agent": "UA/1"}))
+    assert "--referer" not in cmd  # the player's own Referer instead
+    pairs = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--add-header"]
+    assert pairs == ["Origin:https://p.example", "Referer:https://p.example/", "User-Agent:UA/1"]
+    assert cmd[cmd.index("--impersonate") + 1] == "chrome"
+
+
+def test_ytdlp_cmd_audio_and_quality(no_impersonate):
+    assert "--audio-format" in gh.ytdlp_cmd(video_job(quality="audio"))
+    cmd = gh.ytdlp_cmd(video_job(quality="720"))
+    assert cmd[cmd.index("-S") + 1] == gh.QUALITY_SORT["720"]
+
+
+def test_ytdlp_cmd_cookies(no_impersonate):
+    assert "--cookies-from-browser" in gh.ytdlp_cmd(video_job(cookies="firefox"))
+    assert "--cookies" not in gh.ytdlp_cmd(video_job(cookies="this"))  # no file yet
+    gh.write_cookie_file("0123456789ab", [cookie()])
+    cmd = gh.ytdlp_cmd(video_job(cookies="this"))
+    assert cmd[cmd.index("--cookies") + 1] == str(gh.cookie_path("0123456789ab"))
+
+
+def test_can_impersonate_asks_yt_dlp_once(monkeypatch, tmp_path):
+    exe = tmp_path / "yt-dlp"
+    exe.write_text("fake")
+    monkeypatch.setattr(gh, "which", lambda name: str(exe))
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "Client  OS  Source\nChrome-136  Macos-15  curl_cffi\n")
+
+    monkeypatch.setattr(gh.subprocess, "run", fake_run)
+    assert gh.can_impersonate() is True
+    assert gh.can_impersonate() is True
+    assert len(calls) == 1  # the second answer came from impersonate.json
+    os.utime(exe, (time.time() + 60, time.time() + 60))  # yt-dlp updated itself
+    assert gh.can_impersonate() is True
+    assert len(calls) == 2
+
+
+def test_can_impersonate_without_curl_cffi(monkeypatch, tmp_path):
+    exe = tmp_path / "yt-dlp"
+    exe.write_text("fake")
+    monkeypatch.setattr(gh, "which", lambda name: str(exe))
+    monkeypatch.setattr(gh.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 0, "Chrome-136  Macos-15  curl_cffi (unavailable)\n"))
+    assert gh.can_impersonate() is False
+
+
+def test_can_impersonate_without_yt_dlp(monkeypatch):
+    monkeypatch.setattr(gh, "which", lambda name: None)
+    assert gh.can_impersonate() is False
+
+
+# ---------- aria2 ----------
+
+MAGNET = "magnet:?xt=urn:btih:" + "a" * 40
+
+
+def aria2_job(**kw):
+    job = {"id": "0123456789ab", "kind": "torrent", "url": MAGNET, "page": None, "cookies": ""}
+    job.update(kw)
+    return job
+
+
+@pytest.fixture
+def trackers(monkeypatch):
+    monkeypatch.setattr(gh, "public_trackers", lambda: ["udp://t1.example:1337/announce", "udp://t2.example:80/announce"])
+    monkeypatch.setattr(gh, "which", lambda name: "/usr/bin/" + name)
+
+
+def test_aria2_magnet_gets_public_trackers(trackers):
+    cmd = gh.aria2_cmd(aria2_job())
+    assert "--bt-tracker=udp://t1.example:1337/announce,udp://t2.example:80/announce" in cmd
+    assert "--seed-time=0" in cmd and "--follow-torrent=mem" in cmd
+    assert any(a.startswith("--dht-entry-point=") for a in cmd)
+    assert cmd[-1] == MAGNET
+
+
+def test_aria2_torrent_file_keeps_its_own_trackers(trackers):
+    # a private torrent must never be announced to public trackers
+    cmd = gh.aria2_cmd(aria2_job(url="https://tracker.example/x.torrent"))
+    assert not any(a.startswith("--bt-tracker") for a in cmd)
+
+
+def test_aria2_plain_file_never_joins_a_swarm(trackers):
+    cmd = gh.aria2_cmd(aria2_job(kind="file", url="https://example.com/x.torrent", page="https://example.com/"))
+    assert "--follow-torrent=false" in cmd and "--follow-metalink=false" in cmd
+    assert not any(a.startswith("--bt-tracker") or a.startswith("--seed") for a in cmd)
+    assert cmd[cmd.index("--referer") + 1] == "https://example.com/"
+
+
+def test_aria2_output_parsing():
+    m = gh.ARIA_PROGRESS.search("[#2089b0 400.0KiB/33.2MiB(1%) CN:1 DL:115.7KiB ETA:4m51s]")
+    assert m.groups() == ("1", "115.7KiB", "4m51s")
+    m = gh.ARIA_PROGRESS.search("[#2089b0 33.2MiB/33.2MiB(100%) CN:1 DL:2.1MiB]")
+    assert m.groups() == ("100", "2.1MiB", None)
+    done = "10/22 12:00:00 [NOTICE] Download complete: /home/u/Downloads/Grabbed/x.iso"
+    assert gh.ARIA_DONE.search(done).group(1) == "/home/u/Downloads/Grabbed/x.iso"
+
+
+# ---------- the public tracker list ----------
+
+def test_public_trackers_falls_back_when_offline(monkeypatch):
+    def offline(*a, **kw):
+        raise OSError("offline")
+    monkeypatch.setattr("urllib.request.urlopen", offline)
+    assert gh.public_trackers() == gh.BUILTIN_TRACKERS
+
+
+def test_public_trackers_uses_a_fresh_cache(monkeypatch, state):
+    state.mkdir(parents=True)
+    cached = [f"udp://t{i}.example:{1000 + i}/announce" for i in range(6)]
+    (state / "trackers.txt").write_text("\n".join(cached) + "\n", encoding="utf-8")
+
+    def must_not_fetch(*a, **kw):
+        raise AssertionError("fetched although the cache is fresh")
+    monkeypatch.setattr("urllib.request.urlopen", must_not_fetch)
+    assert gh.public_trackers() == cached
+
+
+def test_public_trackers_ignores_a_bad_cache(monkeypatch, state):
+    state.mkdir(parents=True)
+    (state / "trackers.txt").write_text("not a tracker\nudp://ok.example:1/announce\n", encoding="utf-8")
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: (_ for _ in ()).throw(OSError()))
+    assert gh.public_trackers() == gh.BUILTIN_TRACKERS
+
+
+def test_builtin_trackers_are_well_formed():
+    assert len(gh.BUILTIN_TRACKERS) >= 5
+    assert all(gh.TRACKER_RE.match(t) for t in gh.BUILTIN_TRACKERS)
+
+
+# ---------- starting a job ----------
+
+@pytest.fixture
+def no_spawn(monkeypatch):
+    started = []
+    monkeypatch.setattr(gh, "spawn_worker", started.append)
+    monkeypatch.setattr(gh, "which", lambda name: "/usr/bin/" + name)
+    return started
+
+
+@pytest.mark.parametrize("msg,error", [
+    ({"kind": "exe", "url": "https://x.example/"}, "unknown kind"),
+    ({"kind": "video", "url": "javascript:alert(1)"}, "not an http(s) URL"),
+    ({"kind": "video", "url": "https://x.example/", "quality": "8k"}, "unknown quality"),
+    ({"kind": "video", "url": "https://x.example/", "cookies": "ie"}, "unknown cookie browser"),
+    ({"kind": "torrent", "url": "magnet:?dn=x"}, "not a magnet link"),
+])
+def test_start_refuses(no_spawn, msg, error):
+    r = gh.cmd_start(msg)
+    assert r["ok"] is False and error in r["error"]
+    assert no_spawn == []
+
+
+def test_start_video_keeps_only_safe_headers(no_spawn):
+    r = gh.cmd_start({"kind": "video", "url": "https://cdn.example/m.m3u8", "page": "https://site.example/",
+                      "stream": True, "headers": {"Origin": "https://site.example", "Cookie": "x=1"}})
+    assert r["ok"]
+    job = json.loads(gh.job_path(r["id"]).read_text(encoding="utf-8"))
+    assert job["headers"] == {"Origin": "https://site.example"}
+    assert job["status"] == "queued" and no_spawn[0]["id"] == r["id"]
+
+
+def test_start_file_ignores_headers_and_bad_page(no_spawn):
+    r = gh.cmd_start({"kind": "file", "url": "https://x.example/a.zip", "page": "javascript:x",
+                      "headers": {"Origin": "https://x.example"}})
+    job = json.loads(gh.job_path(r["id"]).read_text(encoding="utf-8"))
+    assert job["headers"] == {} and job["page"] is None
+
+
+def test_start_without_the_tool(monkeypatch):
+    monkeypatch.setattr(gh, "which", lambda name: None)
+    r = gh.cmd_start({"kind": "video", "url": "https://x.example/"})
+    assert r["ok"] is False and "yt-dlp is not installed" in r["error"]
+
+
+# ---------- release consistency ----------
+
+def test_firefox_manifest(tmp_path):
+    out = tmp_path / "ff"
+    subprocess.run([sys.executable, str(ROOT / "firefox" / "make_firefox.py"), str(ROOT / "extension"), str(out)],
+                   check=True, capture_output=True)
+    m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert "key" not in m and m["background"] == {"scripts": ["background.js"]}
+    assert m["browser_specific_settings"]["gecko"]["id"] == "grab@local.grab"
+    assert all("use_dynamic_url" not in r for r in m.get("web_accessible_resources", []))
