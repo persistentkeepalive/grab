@@ -1065,11 +1065,48 @@ YTDLP_UPDATE_LOCK = STATE_DIR / "ytdlp-updating"
 YTDLP_UPDATE_WAIT = 150  # longer than the update's own 120 s timeout
 
 
-def maybe_update_ytdlp():
+def take_update_lock():
+    """Create the update lock, atomically. False if another update holds it
+    (a lock left by an update that died stops counting after a while)."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(YTDLP_UPDATE_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                if time.time() - YTDLP_UPDATE_LOCK.stat().st_mtime <= YTDLP_UPDATE_WAIT:
+                    return False
+                YTDLP_UPDATE_LOCK.unlink()
+            except OSError:
+                pass
+            continue
+        with os.fdopen(fd, "w") as f:
+            f.write(str(os.getpid()))
+        return True
+    return False
+
+
+def other_video_running(me):
+    """Whether a video download other than job `me` has a live worker."""
+    for p in JOBS_DIR.glob("*.json") if JOBS_DIR.is_dir() else []:
+        job = read_job(p)
+        if job and job.get("id") != me and job.get("kind") == "video" and job.get("status") in ACTIVE \
+                and worker_alive(job):
+            return True
+    return False
+
+
+def maybe_update_ytdlp(me=None):
     """Sites change and an old yt-dlp stops working (YouTube within weeks).
     The copy Grab-Setup.exe ships has no package manager to update it, so
     let it update itself, at most once a day. Runs after a download, so it
-    never holds one up. Copies from winget or a distro are left to those."""
+    never holds one up. Copies from winget or a distro are left to those.
+
+    yt-dlp.exe reads parts of itself from its own file as it runs, so it must
+    not be replaced while another download's yt-dlp is running. A download
+    marks itself running, then waits while the lock exists
+    (wait_for_ytdlp_update); this takes the lock, then backs off if any other
+    video download is running. Whichever comes second sees the other."""
     exe = which("yt-dlp")
     if not (BUNDLED_BIN and exe and Path(exe).resolve().parent == BUNDLED_BIN):
         return
@@ -1079,13 +1116,14 @@ def maybe_update_ytdlp():
     except OSError:
         pass  # never checked (setup removes the stamp, so a reinstall checks again)
     try:
-        # stamp first: two downloads finishing together shouldn't both update
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        YTDLP_UPDATE_STAMP.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
-        cmd = [exe, "-U"] + (["--force-ipv4"] if ipv6_broken("https://github.com/") else [])
-        # downloads that start meanwhile wait for this (wait_for_ytdlp_update)
-        YTDLP_UPDATE_LOCK.write_text(str(os.getpid()), encoding="utf-8")
+        if not take_update_lock():
+            return  # another download is updating it
         try:
+            if other_video_running(me):
+                log("yt-dlp -U: another download is running; after the next one then")
+                return
+            YTDLP_UPDATE_STAMP.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+            cmd = [exe, "-U"] + (["--force-ipv4"] if ipv6_broken("https://github.com/") else [])
             r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
         finally:
@@ -1254,7 +1292,7 @@ def run_worker(path):
     write_job(job, final=True)
     notify(job)
     if job["kind"] == "video":
-        maybe_update_ytdlp()
+        maybe_update_ytdlp(job["id"])
     return 0
 
 

@@ -5,6 +5,11 @@ What changed in each release of Grab. The newest is at the top.
 ## Unreleased
 
 ### Fixes
+- **A video download starting just as another finished could fail** with
+  *"Failed to extract ... decompression resulted in return code -3"*: the
+  finished one was updating yt-dlp, replacing the file the new one was
+  reading. The update now takes its lock first and waits until no other
+  video download is running; a download that starts meanwhile waits for it.
 - **The right video on pages with several.** Grab took a video's file only
   from what the browser had loaded, and pages with many videos often load
   none until they play, so it fell back to the newest stream in the tab:
