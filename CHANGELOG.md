@@ -2,6 +2,15 @@
 
 What changed in each release of Grab. The newest is at the top.
 
+## Unreleased
+
+### Fixes
+- **No more "Unsafe attempt to load URL chrome-extension://…/fonts/…" errors**
+  on pages like YouTube. The Download button's font now goes into the page
+  through the FontFace API instead of a link to the extension's files, so
+  the extension no longer exposes any files to websites (which also means
+  sites can't use them to detect that Grab is installed).
+
 ## 0.4.2 (2026-10-25)
 
 ### Fixes
