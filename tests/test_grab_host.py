@@ -490,6 +490,104 @@ def test_start_without_the_tool(monkeypatch):
     assert r["ok"] is False and "yt-dlp is not installed" in r["error"]
 
 
+# ---------- yt-dlp's self-update vs. downloads starting ----------
+
+@pytest.fixture
+def bundled_ytdlp(monkeypatch, tmp_path):
+    """A yt-dlp in Grab-Setup's bin\\ (the only copy Grab updates), and a
+    record of the times it was run with -U."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    exe = bin_dir / "yt-dlp.exe"
+    exe.write_text("fake")
+    monkeypatch.setattr(gh, "BUNDLED_BIN", bin_dir)
+    monkeypatch.setattr(gh, "which", lambda name: str(exe))
+    monkeypatch.setattr(gh, "ipv6_broken", lambda url: False)
+    updates = []
+
+    def fake_run(cmd, **kw):
+        updates.append(cmd)
+        assert gh.YTDLP_UPDATE_LOCK.exists(), "updated without holding the lock"
+        return subprocess.CompletedProcess(cmd, 0, "yt-dlp is up to date")
+
+    monkeypatch.setattr(gh.subprocess, "run", fake_run)
+    return updates
+
+
+def running_job(job_id, kind="video"):
+    job = {"id": job_id, "kind": kind, "status": "running", "pid": 4242}
+    gh.JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    gh.job_path(job_id).write_text(json.dumps(job), encoding="utf-8")
+
+
+def test_update_runs_with_the_lock_and_releases_it(bundled_ytdlp):
+    gh.maybe_update_ytdlp("0123456789ab")
+    assert len(bundled_ytdlp) == 1 and bundled_ytdlp[0][1] == "-U"
+    assert not gh.YTDLP_UPDATE_LOCK.exists()
+    assert gh.YTDLP_UPDATE_STAMP.exists()
+    gh.maybe_update_ytdlp("0123456789ab")  # once a day
+    assert len(bundled_ytdlp) == 1
+
+
+def test_update_waits_while_another_video_downloads(bundled_ytdlp, monkeypatch):
+    running_job("0123456789ab")  # this job, finishing
+    running_job("bbbbbbbbbbbb")  # another one, running
+    monkeypatch.setattr(gh, "worker_alive", lambda job: True)
+    gh.maybe_update_ytdlp("0123456789ab")
+    assert bundled_ytdlp == []
+    assert not gh.YTDLP_UPDATE_LOCK.exists()     # released for that download
+    assert not gh.YTDLP_UPDATE_STAMP.exists()    # so the next finish tries again
+
+
+def test_update_ignores_other_kinds_and_dead_workers(bundled_ytdlp, monkeypatch):
+    running_job("cccccccccccc", kind="file")      # aria2 doesn't use yt-dlp
+    running_job("dddddddddddd")                   # a video whose worker is gone
+    monkeypatch.setattr(gh, "worker_alive", lambda job: job["id"] != "dddddddddddd")
+    gh.maybe_update_ytdlp("0123456789ab")
+    assert len(bundled_ytdlp) == 1
+
+
+def test_update_skips_while_another_update_holds_the_lock(bundled_ytdlp):
+    gh.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    gh.YTDLP_UPDATE_LOCK.write_text("999", encoding="utf-8")
+    gh.maybe_update_ytdlp("0123456789ab")
+    assert bundled_ytdlp == []
+    assert gh.YTDLP_UPDATE_LOCK.exists()  # not ours to remove
+
+
+def test_update_takes_over_a_lock_left_by_a_dead_update(bundled_ytdlp):
+    gh.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    gh.YTDLP_UPDATE_LOCK.write_text("999", encoding="utf-8")
+    old = time.time() - gh.YTDLP_UPDATE_WAIT - 60
+    os.utime(gh.YTDLP_UPDATE_LOCK, (old, old))
+    gh.maybe_update_ytdlp("0123456789ab")
+    assert len(bundled_ytdlp) == 1 and not gh.YTDLP_UPDATE_LOCK.exists()
+
+
+def test_a_download_waits_for_a_running_update(monkeypatch):
+    gh.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    gh.YTDLP_UPDATE_LOCK.write_text("999", encoding="utf-8")
+    stop = type("Stop", (), {"paused": False, "cancelled": False})()
+    job = video_job()
+    waited = []
+
+    def sleep(s):
+        waited.append(s)
+        if len(waited) == 3:
+            gh.YTDLP_UPDATE_LOCK.unlink()  # the update finishes
+
+    monkeypatch.setattr(gh.time, "sleep", sleep)
+    gh.wait_for_ytdlp_update(job, stop)
+    assert len(waited) == 3 and "Waiting for yt-dlp" in job["speed"]
+
+
+def test_updates_only_the_bundled_copy(monkeypatch, tmp_path):
+    monkeypatch.setattr(gh, "BUNDLED_BIN", tmp_path / "bin")
+    monkeypatch.setattr(gh, "which", lambda name: "/usr/bin/yt-dlp")
+    monkeypatch.setattr(gh.subprocess, "run", lambda *a, **kw: pytest.fail("updated a system copy"))
+    gh.maybe_update_ytdlp("0123456789ab")
+
+
 # ---------- the log ----------
 
 def test_log_rotates_past_its_limit(monkeypatch, state):
