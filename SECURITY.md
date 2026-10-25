@@ -26,6 +26,10 @@ Every release lists the SHA-256 of its files in `SHA256SUMS`.
 - **Linux:** `sha256sum -c SHA256SUMS --ignore-missing` in the folder with the
   download.
 
+Grab's in-app updater does this check for you: it installs a new version
+only if it matches the release's `SHA256SUMS`, and only from this
+repository's GitHub releases.
+
 Releases also carry build provenance: a signed record that the file was built
 by this repository's GitHub Actions workflow, from the tagged commit. With the
 [GitHub CLI](https://cli.github.com/):

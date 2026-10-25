@@ -216,7 +216,16 @@ similar services use DRM copy protection. Grab marks those streams
 
 ## Updating
 
-Get the new version (the new setup or tar.gz from the Releases page, or `git pull`), then:
+**From the popup (from 0.4.3 on):** when a new version is out, Grab's popup
+says *"Grab X.Y.Z is available"*. Press **Update**: Grab downloads it, checks
+it against the release's checksums, installs it and restarts the extension.
+This works for installs made with `Grab-Setup` (Windows) and from the Linux
+tar.gz. Let running downloads finish or pause them first. Firefox then needs
+the new `extension-firefox` loaded or installed again (see Firefox above).
+**Settings → Check for updates** turns the check off.
+
+By hand, or for a `git clone` or `install.cmd` install, get the new version
+(the new setup or tar.gz from the Releases page, or `git pull`), then:
 
 - **Windows:** run the new `Grab-Setup` (or `windows\install.cmd` again).
   If it offers to close Grab's helper because a download is running, let it,

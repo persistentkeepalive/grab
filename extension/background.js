@@ -11,6 +11,7 @@ const HOST = 'local.grab';
 
 const DEFAULT_SETTINGS = {
   menu: true,        // show the quality menu; false = always download best
+  updates: true,     // the popup checks for a new release (GitHub, at most every 6 hours)
   // '' = off; 'this' = this browser hands its own cookies to the helper;
   // a browser name = yt-dlp reads that browser's cookie file from disk
   cookies: '',
@@ -407,7 +408,8 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'grabTorrent': // popup: a pasted magnet or .torrent link, or one found on a page
         return startTorrent({ url: String(msg.url || '').trim(), page: typeof msg.page === 'string' ? msg.page : undefined });
       case 'native': // popup passthrough: ping / list / cancel / clear / open
-        if (!['ping', 'list', 'cancel', 'pause', 'resume', 'clear', 'open'].includes(msg.msg && msg.msg.cmd)) {
+        if (!['ping', 'list', 'cancel', 'pause', 'resume', 'clear', 'open',
+          'update_check', 'update_status', 'update_install'].includes(msg.msg && msg.msg.cmd)) {
           return { ok: false, error: 'not allowed' };
         }
         if (msg.msg.cmd === 'resume') {

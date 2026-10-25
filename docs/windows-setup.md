@@ -159,10 +159,17 @@ instead, see Troubleshooting below.
 
 ## Updating
 
-Run the new `Grab-Setup.exe`. Then click **↻** on Grab in your browser's
-extensions page (Firefox: load or install the new `extension-firefox` again),
-and reload your open tabs. You don't need to update yt-dlp: it updates itself
-once a day.
+**From the popup (from 0.4.3 on):** when a new version is out, the popup
+shows *"Grab X.Y.Z is available"*. Press **Update**: Grab downloads the new
+setup, checks it against the release's checksums, installs it silently and
+restarts the extension. Let running downloads finish, or pause them, first.
+**Settings → Check for updates** turns the check off.
+
+**By hand:** run the new `Grab-Setup.exe`. Then click **↻** on Grab in your
+browser's extensions page (Firefox: load or install the new
+`extension-firefox` again), and reload your open tabs.
+
+You don't need to update yt-dlp: it updates itself once a day.
 
 If a download is running, the installer lists Grab's programs as in use and
 closes them. The download stops; press **Retry** on it in the popup and it

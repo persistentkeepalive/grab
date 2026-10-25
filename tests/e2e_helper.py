@@ -34,6 +34,8 @@ SMALL = random.Random(2).randbytes(2 * 1024 * 1024)
 FILES = {"/big.bin": BIG, "/small.bin": SMALL, "/clip.mp4": SMALL, "/slow.bin": BIG, "/guarded.mp4": SMALL,
          "/script.mp4": SMALL}
 cookies_seen = []
+# a fake GitHub "latest release" for the update test: {"json": bytes, "files": {name: bytes}}
+RELEASE = {"json": b"{}", "files": {}}
 # what a signed-stream host checks: refused (403) unless the request carries
 # the player's own headers
 PLAYER = {"Origin": "https://player.example", "Referer": "https://player.example/",
@@ -101,6 +103,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
+        if self.path.startswith("/release/"):
+            body = RELEASE["json"] if self.path == "/release/latest" else RELEASE["files"].get(self.path[len("/release/files/"):])
+            if body is None:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/announce"):
             # every peer is told about the seeder only (compact peer list)
             peer = socket.inet_aton("127.0.0.1") + swarm["seed_port"].to_bytes(2, "big")
@@ -306,10 +318,64 @@ def main():
     else:
         check(False, "no aria2c found to seed the torrent tests")
 
+    # 7. Grab updating itself from a (fake) newer release
+    update(base)
+
     cleared = nm({"cmd": "clear"})
     check(cleared.get("ok"), f"clear: {cleared}")
     print(f"\n{failures} failure(s)")
     return 1 if failures else 0
+
+
+def publish(base, name, data, sums=None):
+    RELEASE["files"] = {name: data, "SHA256SUMS": sums if sums is not None
+                        else f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode()}
+    RELEASE["json"] = json.dumps({
+        "tag_name": "v99.0.0", "html_url": "https://github.com/persistentkeepalive/grab/releases/tag/v99.0.0",
+        "assets": [{"name": n, "browser_download_url": f"{base}/release/files/{n}"} for n in RELEASE["files"]],
+    }).encode()
+
+
+def wait_update(states, timeout):
+    end = time.time() + timeout
+    while time.time() < end:
+        st = (nm({"cmd": "update_status"}).get("status") or {})
+        if st.get("state") in states:
+            return st
+        time.sleep(1)
+    return st
+
+
+def update(base):
+    """The package this install updates from is the one CI just built (the
+    Grab-Setup, or the Linux tarball), published as release 99.0.0."""
+    if os.name == "nt" and os.environ.get("GRAB_TEST_SETUP"):
+        name, data = "Grab-Setup-99.0.0.exe", Path(os.environ["GRAB_TEST_SETUP"]).read_bytes()
+    elif os.environ.get("GRAB_TEST_TARBALL"):
+        name, data = "grab-99.0.0-linux.tar.gz", Path(os.environ["GRAB_TEST_TARBALL"]).read_bytes()
+    else:
+        print("SKIP update test (set GRAB_TEST_SETUP or GRAB_TEST_TARBALL)")
+        return
+    os.environ["GRAB_UPDATE_API"] = base + "/release/latest"  # the helper (and its workers) ask the fake
+
+    # a package that doesn't match its checksum is never installed
+    publish(base, name, data, sums=f"{'0' * 64}  {name}\n".encode())
+    r = nm({"cmd": "update_check", "force": True})
+    check(r.get("newer") and r.get("auto") and r.get("latest") == "99.0.0", f"update found: {r}")
+    r = nm({"cmd": "update_install"})
+    check(r.get("ok"), f"update started: {r}")
+    st = wait_update({"error", "done"}, 300)
+    check(st.get("state") == "error" and "checksum" in (st.get("error") or ""), f"bad checksum refused: {st}")
+
+    # the real thing
+    publish(base, name, data)
+    nm({"cmd": "update_check", "force": True})
+    r = nm({"cmd": "update_install"})
+    check(r.get("ok"), f"update started again: {r}")
+    st = wait_update({"error", "done"}, 600)
+    check(st.get("state") == "done", f"update installed: {st}")
+    ping = nm({"cmd": "ping"})
+    check(ping.get("ok") and ping.get("ytdlp") and ping.get("aria2"), f"helper works after the update: {ping}")
 
 
 def torrents(base):

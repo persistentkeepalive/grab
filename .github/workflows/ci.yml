@@ -191,7 +191,7 @@ jobs:
           & "$app\python\python.exe" -I "$app\selftest.py" "$app\grab_host.bat"
           if ($LASTEXITCODE) { throw "self-test exit code $LASTEXITCODE" }
 
-      - name: Real downloads through the installed helper, with a re-install during one
+      - name: Real downloads through the installed helper, a re-install during one, then an in-app update
         env:
           GRAB_OUT_DIR: ${{ runner.temp }}\grab-out
           GRAB_TEST_SETUP: ${{ github.workspace }}\dist\Grab-Setup-${{ steps.version.outputs.version }}.exe
@@ -276,10 +276,11 @@ jobs:
           grep -q 'grab@local.grab' "$HOME/.mozilla/native-messaging-hosts/local.grab.json"
           python3 "$HOME/.local/share/grab/selftest.py" "$HOME/.local/share/grab/grab_host.py"
 
-      - name: Real downloads through the Linux helper
+      - name: Real downloads through the Linux helper, then an update from the tarball
         env:
           GRAB_OUT_DIR: ${{ runner.temp }}/grab-out
           XDG_STATE_HOME: ${{ runner.temp }}/state
+          GRAB_TEST_TARBALL: ${{ github.workspace }}/dist/grab-${{ steps.version.outputs.version }}-linux.tar.gz
         run: python3 tests/e2e_helper.py python3 "$HOME/.local/share/grab/grab_host.py"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
