@@ -1,0 +1,16 @@
+{
+  "name": "grab-dev",
+  "private": true,
+  "description": "Development tools only (lint, Firefox checks). The extension itself has no dependencies.",
+  "license": "MIT",
+  "scripts": {
+    "lint": "eslint extension eslint.config.mjs",
+    "lint:firefox": "python firefox/make_firefox.py extension build/extension-firefox && addons-linter --self-hosted build/extension-firefox"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "addons-linter": "10.13.0",
+    "eslint": "10.12.0",
+    "globals": "17.13.0"
+  }
+}

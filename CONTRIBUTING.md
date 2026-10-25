@@ -34,6 +34,16 @@ The extension ID is fixed by the `key` in `extension/manifest.json`
 
 ## Tests
 
+**Unit tests** (`tests/test_grab_host.py`) cover the helper's own logic
+without downloading anything: what it accepts from the browser, the cookie
+file, file names, the yt-dlp and aria2 command lines, output parsing, and
+the tracker and yt-dlp checks it caches.
+
+```sh
+python3 -m pip install pytest
+python3 -m pytest
+```
+
 **End-to-end** (`tests/e2e_helper.py`) talks to a helper the way the browser
 does and runs real downloads from a local test server: files with cookies,
 pause and resume, cancel, yt-dlp, streams that need the player's headers,
@@ -50,15 +60,23 @@ On Windows, with no arguments it tests the installed helper. With
 middle of a download and checks that Retry finishes it.
 
 **Torrent scanner:** open `tests/torrent-scan.html` in a browser; it prints
-PASS/FAIL lines for the sample markup.
+PASS/FAIL lines for the sample markup (CI runs it in headless Chrome).
 
-**Checks before a pull request:**
+**Linters** (CI runs the same ones, at the same versions):
 
 ```sh
-python3 -m py_compile host/*.py tests/*.py windows/installer/register.py
-for f in extension/*.js; do node --check "$f"; done
+npm ci                                   # ESLint and Mozilla's addons-linter
+npm run lint                             # the extension
+npm run lint:firefox                     # the Firefox build of it
+pipx run --spec ruff==0.16.10 ruff check .   # Python
 shellcheck install.sh
+pwsh -c "Invoke-ScriptAnalyzer -Path windows -Recurse -Settings ./PSScriptAnalyzerSettings.psd1"
+actionlint                               # the workflows
 ```
+
+The settings sit next to the code: `eslint.config.mjs`, `pyproject.toml`
+(ruff, pytest) and `PSScriptAnalyzerSettings.psd1`. They catch bugs rather
+than enforce a style; an exception needs a comment saying why.
 
 ## Continuous integration
 
@@ -72,8 +90,12 @@ on `main` and release tags:
 - **Linux (`packages`):** packs `grab-<version>-linux.tar.gz`, installs from
   it with `install.sh` and runs the same end-to-end test.
 
-The built files are under each run's **Artifacts**. `build` and `packages`
-are the checks a pull request needs to pass.
+- **`lint`:** the linters above. **`unit`:** the unit tests on Python 3.8
+  and 3.13 (Linux) and 3.12 (Windows, as Grab-Setup bundles). **`browser`:**
+  the torrent scanner in headless Chrome.
+
+The built files are under each run's **Artifacts**. All of these jobs are
+checks a pull request needs to pass.
 
 `.github/workflows/security.yml` runs on every pull request, on `main` and
 weekly:

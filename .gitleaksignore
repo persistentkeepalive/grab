@@ -1,0 +1,4 @@
+# Known false positives (gitleaks fingerprints: commit:file:rule:line).
+# A unit test listed "../../etc/passwd" as a job id it must refuse; the
+# test now uses another path, but that commit stays in the history.
+e491ea646c9d7aab479cff5ca99bfd84983c8d8d:tests/test_grab_host.py:generic-api-key:90

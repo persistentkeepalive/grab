@@ -1,0 +1,17 @@
+# Settings for the development tools only; Grab isn't a Python package.
+
+[tool.ruff]
+target-version = "py38"  # install.sh accepts Python 3.8+
+line-length = 120
+
+[tool.ruff.lint]
+# real bugs and outdated syntax, not style
+select = ["E", "F", "W", "B", "UP", "PLE"]
+ignore = [
+    "E501",  # long lines are wrapped by hand where it reads better
+    "E741",  # `l` for a line of output is clear enough here
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

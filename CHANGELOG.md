@@ -19,6 +19,11 @@ What changed in each release of Grab. The newest is at the top.
   requires always report.
 - New Security workflow: gitleaks over the whole history and CodeQL
   (JavaScript, Python, workflows), on every pull request and weekly.
+- CI lints every language: ESLint and Mozilla's addons-linter for the
+  extension, ruff for Python, shellcheck, PSScriptAnalyzer, actionlint.
+- Unit tests for the helper (`tests/test_grab_host.py`), run on Python 3.8,
+  3.12 and 3.13; the torrent scanner's test runs in headless Chrome.
+- `install.sh` keeps LF line endings even in a Windows checkout.
 
 ## 0.4.1 (2026-10-22)
 
