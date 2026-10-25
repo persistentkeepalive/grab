@@ -89,11 +89,13 @@ list. Downloads keep running when the browser closes.
 |---|---|
 | [Install guide](docs/install.md) | Windows and Linux, adding the extension, updating, uninstalling, troubleshooting |
 | [Windows setup guide](docs/windows-setup.md) | `Grab-Setup.exe` step by step |
+| [Privacy](docs/privacy.md) | What stays on your computer and what Grab connects to (it collects nothing) |
 | [Architecture](docs/architecture.md) | How the parts fit, privacy and permissions, limits |
 | [Known issues](docs/known-issues.md) | Problems found so far, their causes and fixes |
 | [Changelog](CHANGELOG.md) | What changed in each release |
 | [Contributing](CONTRIBUTING.md) | Development setup, tests, building and releasing |
-| [Security](SECURITY.md) | Reporting a vulnerability |
+| [Security](SECURITY.md) | Reporting a vulnerability, verifying a download |
+| [Code of conduct](CODE_OF_CONDUCT.md) | How we treat each other here |
 
 ## License
 

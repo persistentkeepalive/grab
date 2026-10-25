@@ -4,6 +4,17 @@ What changed in each release of Grab. The newest is at the top.
 
 ## Unreleased
 
+### Fixes
+- **The popup tells you when the helper and the extension don't match**,
+  for example after updating one without the other, and what to run.
+- **The helper's log no longer grows without limit:** past about 1 MB it
+  starts again, keeping one older copy.
+
+### Docs
+- New [privacy page](docs/privacy.md): what stays on your computer and what
+  Grab connects to. Grab collects nothing.
+- A code of conduct (Contributor Covenant 2.1), and CODEOWNERS.
+
 ### Security
 - **Verify your download:** each release lists the SHA-256 of its files in
   `SHA256SUMS`, and carries build provenance, a signed record that GitHub's

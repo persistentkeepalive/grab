@@ -23,6 +23,10 @@ import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+# the release this helper belongs to; matches extension/manifest.json (a unit
+# test checks), so the popup can tell when one was updated without the other
+VERSION = "0.4.1"
+
 WINDOWS = os.name == "nt"
 HOME = Path.home()
 
@@ -78,6 +82,7 @@ JOBS_DIR = STATE_DIR / "jobs"
 COOKIES_DIR = STATE_DIR / "cookies"
 OUT_DIR = Path(os.environ.get("GRAB_OUT_DIR", DOWNLOADS / "Grabbed"))
 LOG = STATE_DIR / "host.log"
+LOG_MAX = 1024 * 1024  # then host.log becomes host.log.1, replacing the last one
 
 QUALITY_SORT = {
     "best": "res,ext:mp4:m4a",
@@ -130,6 +135,11 @@ def which(name):
 def log(msg):
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            if LOG.stat().st_size > LOG_MAX:
+                os.replace(LOG, LOG.with_name(LOG.name + ".1"))
+        except OSError:
+            pass  # no log yet, or another process is rotating it right now
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
     except OSError:
@@ -369,6 +379,7 @@ def torrent_title(url):
 def cmd_ping(_msg):
     return {
         "ok": True,
+        "version": VERSION,
         "ytdlp": bool(which("yt-dlp")),
         "aria2": bool(which("aria2c")),
         "ffmpeg": bool(which("ffmpeg")),
