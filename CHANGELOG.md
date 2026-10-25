@@ -5,6 +5,11 @@ What changed in each release of Grab. The newest is at the top.
 ## Unreleased
 
 ### Fixes
+- **Videos a site serves through a script** (an address that redirects to
+  something like `remote_control.php`) no longer fail with *"The extracted
+  extension ('php') is unusual"*. When the server says it's a video or audio
+  file, Grab downloads it directly, named after the page with the right
+  extension. Anything else is still refused.
 - **The popup tells you when the helper and the extension don't match**,
   for example after updating one without the other, and what to run.
 - **The helper's log no longer grows without limit:** past about 1 MB it

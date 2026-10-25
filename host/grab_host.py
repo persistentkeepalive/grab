@@ -426,6 +426,8 @@ def cmd_start(msg):
         "url": url,
         "page": page,
         "title": str(msg.get("title") or (torrent_title(url) if kind == "torrent" else ""))[:200],
+        # the page's own title; yt-dlp may replace "title" with something worse
+        "page_title": str(msg.get("title") or "")[:200],
         "quality": quality,
         "cookies": cookies,
         "stream": bool(msg.get("stream")),
@@ -652,14 +654,92 @@ def job_temp_dir(job):
     return OUT_DIR / ".grab-tmp" / job["id"]
 
 
+def safe_name(title, fallback="video"):
+    """A title made safe as a file name: no characters Windows forbids, no
+    path separators, no leading or trailing dots and spaces."""
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title or "").strip(" .")[:150] or fallback
+
+
 def output_template(job):
     """Sniffed streams are named after the page (yt-dlp would say "master" or
     "index"); the job id keeps two streams from one page apart."""
     if not job.get("stream") or not job.get("title"):
         return "%(title).150B [%(id)s].%(ext)s"
-    # characters Windows forbids in file names, plus path separators
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", job["title"]).strip(" .")[:150] or "video"
-    return name.replace("%", "%%") + f" [{job['id'][:6]}].%(ext)s"
+    return safe_name(job["title"]).replace("%", "%%") + f" [{job['id'][:6]}].%(ext)s"
+
+
+# ---------- videos a site serves through a script ----------
+#
+# Some sites hand out a video through a script (".../get_file/...mp4/" -> 302
+# -> "remote_control.php"). yt-dlp names the file after the script and then
+# refuses the ".php" extension for safety. The server says what it really is
+# (Content-Type: video/mp4, a filename ending in .mp4), so for media, and only
+# media, Grab downloads it directly instead.
+
+MEDIA_TYPES = {
+    "video/mp4": "mp4", "video/webm": "webm", "video/x-matroska": "mkv", "video/quicktime": "mov",
+    "video/mp2t": "ts", "video/ogg": "ogv", "video/x-flv": "flv", "video/3gpp": "3gp", "video/x-msvideo": "avi",
+    "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/aac": "aac", "audio/ogg": "ogg",
+    "audio/opus": "opus", "audio/webm": "weba", "audio/flac": "flac", "audio/x-flac": "flac",
+    "audio/wav": "wav", "audio/x-wav": "wav",
+}
+MEDIA_EXTS = set(MEDIA_TYPES.values())
+UNSAFE_EXT_ERROR = "is unusual and will be skipped for safety reasons"
+BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
+
+
+def media_ext(content_type, content_disposition):
+    """The file extension a response is served as, if it's a video or audio
+    file: from its Content-Disposition filename, else its Content-Type.
+    None for anything else (a page, a script, an archive...)."""
+    mime = (content_type or "").split(";")[0].strip().lower()
+    m = re.search(r"filename\*\s*=\s*[^']*''([^;]+)|filename\s*=\s*\"?([^\";]+)", content_disposition or "", re.I)
+    named = unquote((m.group(1) or m.group(2)).strip()) if m else ""
+    named_ext = named.rsplit(".", 1)[-1].lower() if "." in named else ""
+    if named_ext in MEDIA_EXTS and (mime in MEDIA_TYPES or mime in ("application/octet-stream", "")):
+        return named_ext
+    return MEDIA_TYPES.get(mime)
+
+
+def probe_media_ext(job):
+    """Ask the server for the first byte of the job's URL (following
+    redirects, as the browser would send it) and return media_ext() of it."""
+    from urllib.request import Request, urlopen
+    headers = job.get("headers") or {}
+    req = Request(job["url"], headers={
+        "User-Agent": headers.get("User-Agent", BROWSER_UA),
+        "Referer": headers.get("Referer") or job.get("page") or job["url"],
+        "Range": "bytes=0-0",
+    })
+    try:
+        with urlopen(req, timeout=15) as r:
+            return media_ext(r.headers.get("Content-Type"), r.headers.get("Content-Disposition"))
+    except (OSError, ValueError) as e:
+        log(f"job {job['id']}: couldn't check what the server sends: {e!r}")
+        return None
+
+
+def retry_as_direct_file(job, tail):
+    """After yt-dlp refused a script's extension: if the server says it's
+    media, turn the job into a direct download named after the page, and
+    start it. True if it did."""
+    if job["kind"] != "video" or job.get("direct_retry") or not any(UNSAFE_EXT_ERROR in l for l in tail):
+        return False
+    ext = probe_media_ext(job)
+    if not ext:
+        return False
+    name = f"{safe_name(job.get('page_title') or job.get('title'))}.{ext}"
+    log(f"job {job['id']}: yt-dlp refused the script's extension; the server sends .{ext}, downloading it directly")
+    job.update({
+        "kind": "file", "out": name, "title": name, "direct_retry": True,
+        # aria2 can only use cookies handed over in a file
+        "cookies": job.get("cookies") if job.get("cookies") == THIS_BROWSER else "",
+        "status": "queued", "error": None, "percent": None, "speed": "", "eta": "",
+        "file": None, "pid": None, "queued_at": time.time(), "ended": None,
+    })
+    write_job(job, final=True)
+    spawn_worker(job)
+    return True
 
 
 IPV6_CHECK = STATE_DIR / "ipv6.json"
@@ -847,6 +927,10 @@ def aria2_cmd(job):
         cmd += ["--load-cookies", str(cookie_path(job["id"]))]
     if job.get("page"):
         cmd += ["--referer", job["page"]]
+    if job.get("out"):
+        # a name Grab chose (a video served by a script); aria2 would use the
+        # server's, often a hash
+        cmd += ["--out", job["out"]]
     if job["kind"] == "torrent":
         # stop as soon as it's downloaded (no seeding afterwards), give up when
         # no peer has sent anything for 10 minutes, keep the .torrent itself
@@ -1144,6 +1228,8 @@ def run_worker(path):
     elif rc == 0:
         job["status"] = "done"
         job["percent"] = 100.0
+    elif retry_as_direct_file(job, tail):
+        return 0  # a new worker downloads it now
     else:
         job["status"] = "error"
         errs = [l for l in tail if "ERROR" in l or "error" in l.lower()]

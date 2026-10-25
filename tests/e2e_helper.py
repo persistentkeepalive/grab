@@ -31,7 +31,8 @@ from pathlib import Path
 ORIGIN = "chrome-extension://jhjfefgonnnilmhedbifpgogjdeceebj/"
 BIG = random.Random(1).randbytes(40 * 1024 * 1024)
 SMALL = random.Random(2).randbytes(2 * 1024 * 1024)
-FILES = {"/big.bin": BIG, "/small.bin": SMALL, "/clip.mp4": SMALL, "/slow.bin": BIG, "/guarded.mp4": SMALL}
+FILES = {"/big.bin": BIG, "/small.bin": SMALL, "/clip.mp4": SMALL, "/slow.bin": BIG, "/guarded.mp4": SMALL,
+         "/script.mp4": SMALL}
 cookies_seen = []
 # what a signed-stream host checks: refused (403) unless the request carries
 # the player's own headers
@@ -110,6 +111,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        # a video served through a script: the .mp4/ address redirects to a
+        # .php that sends video/mp4 (yt-dlp refuses the .php name)
+        if self.path.startswith("/get_file/"):
+            self.send_response(302)
+            self.send_header("Location", "/remote_control.php?id=1")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path.startswith("/remote_control.php"):
+            self.path = "/script.mp4"
         body = FILES.get(self.path)
         if body is None:
             self.send_error(404)
@@ -256,6 +267,14 @@ def main():
     r = nm({**stream, "headers": {**PLAYER, "Origin": "https://player.example\r\nX-Evil: 1"}})
     j = wait(r["id"], {"done", "error"}, timeout=120)
     check("Origin" not in (j.get("headers") or {}) and j["status"] == "error", f"header with a line break dropped ({j.get('headers')})")
+
+    # 4c. a video a site serves through a script: yt-dlp refuses the .php
+    # name, the server says video/mp4, so Grab downloads it directly
+    r = nm({"cmd": "start", "kind": "video", "url": base + "/get_file/1/abc/123.mp4/?br=1",
+            "page": base + "/videos/1/", "title": "A nice video"})
+    j = wait(r["id"], {"done", "error"}, timeout=120)
+    check(j["status"] == "done" and same_file(j.get("file"), SMALL) and Path(j["file"]).name == "A nice video.mp4",
+          f"script-served video downloaded directly as .mp4 ({j.get('file')}, {j.get('error')})")
 
     # 5. a re-install (an update) while a download runs: setup has to close
     # the helper's programs, and Retry carries on from the partial file
