@@ -1,0 +1,13 @@
+# Weekly updates for the GitHub Actions the workflows use. They're pinned to
+# commits; Dependabot moves the pin and the version comment together.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: CI

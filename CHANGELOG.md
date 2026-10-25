@@ -2,6 +2,24 @@
 
 What changed in each release of Grab. The newest is at the top.
 
+## Unreleased
+
+### Security
+- **Verify your download:** each release lists the SHA-256 of its files in
+  `SHA256SUMS`, and carries build provenance, a signed record that GitHub's
+  CI built it from the tagged commit (`gh attestation verify`). See
+  SECURITY.md.
+- **Report problems privately** through GitHub's *Report a vulnerability*
+  (linked from SECURITY.md).
+
+### For maintainers
+- CI runs with a read-only token; only the release job can write. Its
+  actions are pinned to commits, kept current by Dependabot.
+- CI runs on every pull request, forks included, so the checks `main`
+  requires always report.
+- New Security workflow: gitleaks over the whole history and CodeQL
+  (JavaScript, Python, workflows), on every pull request and weekly.
+
 ## 0.4.1 (2026-10-22)
 
 ### Look
