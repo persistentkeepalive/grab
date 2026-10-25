@@ -94,6 +94,12 @@
       sendResponse({
         image: img ? largestSrcset(img) : null,
         video: video ? resolveVideo(video) : null,
+        // how many videos big enough for the button: with several, a detected
+        // stream can't be matched to the one clicked
+        videoCount: [...document.getElementsByTagName('video')].filter((v) => {
+          const r = v.getBoundingClientRect();
+          return r.width >= MIN_W && r.height >= MIN_H;
+        }).length,
       });
     }
   });
@@ -144,13 +150,33 @@
     return null;
   }
 
+  // The file a <video> plays, if it's a plain http(s) one. currentSrc is
+  // empty until a video loads, and pages with many videos often don't load
+  // them before they're played (preload="none", lazy players): then the
+  // address is in a <source> child or a data-* attribute.
+  function fileOf(video) {
+    const candidates = [video.currentSrc, video.getAttribute('src')];
+    // <source>s the browser can play first, as it would pick them
+    const sources = [...video.querySelectorAll('source')];
+    const playable = (s) => !s.type || video.canPlayType(s.type) !== '';
+    for (const s of [...sources.filter(playable), ...sources.filter((s) => !playable(s))]) {
+      candidates.push(s.getAttribute('src'), s.dataset.src);
+    }
+    candidates.push(video.dataset.src, video.dataset.videoSrc);
+    for (const c of candidates) {
+      const url = c && abs(c);
+      if (url && /^https?:/.test(url)) return url;
+    }
+    return null;
+  }
+
   function resolveVideo(video) {
     const page = location.href;
     const permalink = sitePermalink(video);
     if (permalink) return { url: permalink, page };
-    const src = video.currentSrc || video.src || '';
     // a plain file URL is the exact video; blob:/MediaSource players need the page
-    if (/^https?:/.test(src)) return { url: src, page };
+    const src = fileOf(video);
+    if (src) return { url: src, page };
     // unknown site + blob player: yt-dlp will likely say "Unsupported URL",
     // so the menu leads with sniffed streams when there are any
     return { url: page, page, fallback: true };
@@ -218,6 +244,12 @@
           box-shadow: 0 0 0 1px rgba(255,255,255,.06), 0 8px 24px rgba(0,0,0,.45);
         }
         .menu.open { display: block; }
+        /* in a small player or near the window's edge: open where there's
+           room, and scroll rather than cut options off */
+        .menu.up { top: auto; bottom: calc(100% + 6px); }
+        .menu.left { right: auto; left: 0; }
+        .menu { overflow-y: auto; overscroll-behavior: contain; box-sizing: border-box; max-width: calc(100vw - 8px); }
+        .menu .note { padding: 3px 8px 5px; font-size: 11px; color: #f0b429; }
         .menu button {
           display: block; width: 100%; text-align: left; padding: 6px 8px; border: 0; border-radius: 5px;
           background: none; color: inherit; font: inherit; cursor: pointer;
@@ -251,8 +283,11 @@
       menu.appendChild(b);
     }
     let streams = [];
+    let streamsReady = Promise.resolve();
 
-    async function loadStreams() {
+    // the streams this frame's players fetched (the background keeps them
+    // per frame), newest first
+    async function loadStreams(note) {
       try {
         streams = (await ext.runtime.sendMessage({ cmd: 'streams' })) || [];
       } catch {
@@ -263,12 +298,17 @@
       head.className = 'head';
       head.textContent = 'Detected streams';
       streamBox.appendChild(head);
+      if (note) {
+        const n = document.createElement('div');
+        n.className = 'note';
+        n.textContent = note;
+        streamBox.appendChild(n);
+      }
       if (!streams.length) {
         const none = document.createElement('button');
         none.disabled = true;
         none.textContent = 'None yet — play the video, then reopen';
         streamBox.appendChild(none);
-        return;
       }
       streams.slice(0, 6).forEach((s, i) => {
         const b = document.createElement('button');
@@ -278,11 +318,51 @@
         b.disabled = s.drm;
         streamBox.appendChild(b);
       });
+      fitMenu();
+    }
+
+    function openMenu(note) {
+      streams = [];
+      streamBox.replaceChildren();
+      menu.classList.add('open');
+      fitMenu();
+      streamsReady = loadStreams(note);
+      return streamsReady;
+    }
+
+    // Keep the whole menu reachable in a small player or a small frame: open
+    // downward or upward, whichever has room, and scroll past that.
+    function fitMenu() {
+      if (!menu.classList.contains('open')) return;
+      menu.classList.remove('up', 'left');
+      menu.style.maxHeight = '';
+      const b = mainBtn.getBoundingClientRect();
+      const below = innerHeight - b.bottom - 10;
+      const above = b.top - 10;
+      const need = menu.scrollHeight;
+      if (need > below && above > below) menu.classList.add('up');
+      menu.style.maxHeight = `${Math.max(Math.min(need, menu.classList.contains('up') ? above : below), 64)}px`;
+      if (b.right - menu.offsetWidth < 4) menu.classList.add('left');
+    }
+
+    // Which detected stream a quality button means, for a player whose file
+    // Grab can't see (blob:/MediaSource). Only a sure answer: the one stream
+    // there is, or the newest when this is the frame's only video. With
+    // several videos and several streams it can't tell which is whose.
+    function streamFor() {
+      const usable = streams.filter((s) => !s.drm);
+      if (usable.length === 1) return usable[0];
+      const videos = [...document.getElementsByTagName('video')].filter((v) => {
+        const r = v.getBoundingClientRect();
+        return r.width >= MIN_W && r.height >= MIN_H;
+      });
+      return videos.length <= 1 ? usable[0] : null;
     }
 
     let current = null;   // the <video> the button belongs to
     let hideTimer = null;
-    let busy = false;
+    let resultTimer = null;
+    let busy = false;     // while a download request is on its way
 
     const attach = () => {
       const fs = document.fullscreenElement;
@@ -306,7 +386,12 @@
       if (current !== video) {
         current = video;
         menu.classList.remove('open');
-        if (!busy) label.textContent = 'Download';
+        if (!busy) {
+          // a new video: the last one's result doesn't belong to it
+          clearTimeout(resultTimer);
+          label.textContent = 'Download';
+          mainBtn.title = 'Download this video';
+        }
       }
       wrap.classList.add('show');
       place();
@@ -345,18 +430,33 @@
       });
     }, { capture: true, passive: true });
 
-    addEventListener('scroll', () => { if (current) place(); }, { capture: true, passive: true });
-    addEventListener('resize', () => { if (current) place(); }, { passive: true });
+    addEventListener('scroll', (e) => {
+      if (e.target === holder) return;  // the menu's own scrolling
+      if (current) { place(); fitMenu(); }
+    }, { capture: true, passive: true });
+    addEventListener('resize', () => { if (current) { place(); fitMenu(); } }, { passive: true });
 
     async function grab(quality, stream) {
       if (!current || busy) return;
+      const video = current;
+      let v = resolveVideo(video);
+      // a player whose file Grab can't see: the page link would likely get
+      // "Unsupported URL", so a quality button uses this video's detected
+      // stream, once the list has loaded (a click can beat it)
+      if (!stream && v.fallback) {
+        if (menu.classList.contains('open')) await streamsReady;
+        else await (streamsReady = loadStreams());
+        stream = streamFor();
+        if (!stream && streams.some((s) => !s.drm)) {
+          // several videos and several streams: don't guess which is whose
+          await openMenu('Several videos here — pick the stream for this one');
+          return;
+        }
+      }
+      if (current !== video || busy) return;
       menu.classList.remove('open');
       busy = true;
       label.textContent = 'Sending…';
-      let v = resolveVideo(current);
-      // on a site yt-dlp doesn't know, the page link only gets "Unsupported
-      // URL"; a quality button then uses the newest detected stream instead
-      if (!stream && v.fallback) stream = streams.find((s) => !s.drm);
       if (stream) v = { url: stream.url, page: location.href, stream: true };
       let res;
       try {
@@ -364,10 +464,13 @@
       } catch {
         res = { ok: false, error: 'Extension was reloaded — refresh this page' };
       }
+      // only the sending blocks: the result shows for a while, but the next
+      // video (or this one again) can be downloaded straight away
+      busy = false;
       label.textContent = res && res.ok ? 'Downloading ✓' : 'Failed';
       mainBtn.title = res && res.ok ? 'Sent to Grab — see the toolbar icon for progress' : ((res && res.error) || 'Failed');
-      setTimeout(() => {
-        busy = false;
+      clearTimeout(resultTimer);
+      resultTimer = setTimeout(() => {
         label.textContent = 'Download';
         mainBtn.title = 'Download this video';
       }, res && res.ok ? 2500 : 5000);
@@ -382,14 +485,16 @@
       const fallback = !!resolveVideo(current).fallback;
       if (settings.menu) {
         if (menu.classList.contains('open')) { menu.classList.remove('open'); return; }
-        streams = [];
-        streamBox.replaceChildren();
-        menu.classList.add('open');
-        if (fallback) loadStreams();
-      } else if (fallback) {
-        loadStreams().then(() => grab('best', streams.find((s) => !s.drm)));
+        if (fallback) {
+          openMenu();
+        } else {
+          streams = [];
+          streamBox.replaceChildren();
+          menu.classList.add('open');
+          fitMenu();
+        }
       } else {
-        grab('best');
+        grab('best');  // loads the streams first if it needs them
       }
     });
     menu.addEventListener('click', (e) => {

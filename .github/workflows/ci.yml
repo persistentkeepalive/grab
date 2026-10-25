@@ -90,18 +90,28 @@ jobs:
       - run: python -m pip install pytest==8.3.5
       - run: python -m pytest -v
 
-  # tests/torrent-scan.html in a real browser
+  # the extension's browser-side tests, in headless Chrome
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Torrent scanner (headless Chrome)
+      - name: Torrent scanner
         run: |
           google-chrome --headless=new --disable-gpu --no-sandbox --virtual-time-budget=5000 \
             --dump-dom "file://$PWD/tests/torrent-scan.html" > dom.html
           sed -n '/<pre id="out">/,/<\/pre>/p' dom.html | sed 's/<[^>]*>//g'
           grep -q '<title>PASS</title>' dom.html
+      # a normal window, then one too short for the menu either way (it scrolls)
+      - name: Download button
+        run: |
+          for h in 420 240; do
+            echo "== window height $h"
+            google-chrome --headless=new --disable-gpu --no-sandbox --window-size=1000,$h \
+              --virtual-time-budget=15000 --dump-dom "file://$PWD/tests/video-button.html" > dom.html
+            sed -n '/<pre id="out">/,/<\/pre>/p' dom.html | sed 's/<[^>]*>//g'
+            grep -q '<title>PASS</title>' dom.html
+          done
 
   build:
     runs-on: windows-latest

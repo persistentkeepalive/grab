@@ -404,6 +404,15 @@ def test_probe_media_ext_when_the_server_is_gone():
     assert gh.probe_media_ext(failed_video_job(url="http://127.0.0.1:9/x")) is None
 
 
+def test_unsupported_hint():
+    errs = ["WARNING: [generic] Falling back on generic information extractor",
+            "ERROR: Unsupported URL: https://site.example/watch/1"]
+    assert "Detected streams" in gh.unsupported_hint(video_job(stream=False), errs)
+    assert gh.unsupported_hint(video_job(stream=True), errs) is None   # a stream: the real error helps more
+    assert gh.unsupported_hint(video_job(stream=False), ["ERROR: HTTP Error 403"]) is None
+    assert gh.unsupported_hint(aria2_job(kind="file"), errs) is None
+
+
 # ---------- the public tracker list ----------
 
 def test_public_trackers_falls_back_when_offline(monkeypatch):

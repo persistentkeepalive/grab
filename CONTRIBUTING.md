@@ -59,8 +59,13 @@ On Windows, with no arguments it tests the installed helper. With
 `GRAB_TEST_SETUP` set to a `Grab-Setup.exe`, it also re-installs Grab in the
 middle of a download and checks that Retry finishes it.
 
-**Torrent scanner:** open `tests/torrent-scan.html` in a browser; it prints
-PASS/FAIL lines for the sample markup (CI runs it in headless Chrome).
+**Browser-side tests** (CI runs them in headless Chrome; open them in a
+browser to see the PASS/FAIL lines):
+- `tests/torrent-scan.html`: the torrent scanner on sample markup.
+- `tests/video-button.html`: the real `content.js` with stand-ins for the
+  extension APIs. It drives the Download button: lazy videos resolving to
+  their own file, several videos with several streams (no guessing), a click
+  faster than the stream list, and the menu in a small player.
 
 **Linters** (CI runs the same ones, at the same versions):
 
