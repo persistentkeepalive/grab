@@ -2,7 +2,7 @@
 
 What changed in each release of Grab. The newest is at the top.
 
-## Unreleased
+## 0.4.2 (2026-10-25)
 
 ### Fixes
 - **A video download starting just as another finished could fail** with
