@@ -216,7 +216,8 @@ similar services use DRM copy protection. Grab marks those streams
 
 ## Updating
 
-**From the popup (from 0.4.3 on):** when a new version is out, Grab's popup
+**From the popup (from 0.4.3 on):** when a new version is out, a blue dot
+appears on Grab's icon and a notification says so (once). Grab's popup
 says *"Grab X.Y.Z is available"*. Press **Update**: Grab downloads it, checks
 it against the release's checksums, installs it and restarts the extension.
 This works for installs made with `Grab-Setup` (Windows) and from the Linux

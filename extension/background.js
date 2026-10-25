@@ -68,8 +68,82 @@ function notify(title, message) {
 function flashBadge(text, color) {
   ext.action.setBadgeBackgroundColor({ color });
   ext.action.setBadgeText({ text });
-  setTimeout(() => ext.action.setBadgeText({ text: '' }), 2500);
+  setTimeout(restoreBadge, 2500);  // back to the update dot, if there is one
 }
+
+// ---------- telling you about an update ----------
+//
+// The popup shows the Update bar when it's opened. To tell you without
+// opening it: a dot on the toolbar icon while an update is waiting, and one
+// notification per new version. Checked on install, on browser start and
+// every 6 hours, through the helper (which asks GitHub at most every 6 hours
+// itself). What's waiting is kept in storage.session, since the service
+// worker comes and goes.
+
+const UPDATE_ALARM = 'grab-update-check';
+const UPDATE_NOTE = 'grab-update';
+
+async function restoreBadge() {
+  const { updateWaiting } = await ext.storage.session.get('updateWaiting');
+  if (updateWaiting) {
+    ext.action.setBadgeBackgroundColor({ color: '#2563eb' });
+    ext.action.setBadgeText({ text: '•' });
+    ext.action.setTitle({ title: `Grab ${updateWaiting.version} is available` });
+  } else {
+    ext.action.setBadgeText({ text: '' });
+    ext.action.setTitle({ title: 'Grab' });
+  }
+}
+
+async function checkForUpdate() {
+  const settings = await getSettings();
+  const res = settings.updates === false ? null : await native({ cmd: 'update_check' });
+  const notes = res && typeof res.notes === 'string' && res.notes.startsWith('https://github.com/') ? res.notes : null;
+  const waiting = res && res.ok && res.newer ? { version: res.latest, notes } : null;
+  await ext.storage.session.set({ updateWaiting: waiting });
+  await restoreBadge();
+  if (!waiting) return;
+  const { notifiedVersion } = await ext.storage.local.get('notifiedVersion');
+  if (notifiedVersion === waiting.version) return;  // once per version
+  await ext.storage.local.set({ notifiedVersion: waiting.version });
+  ext.notifications.create(UPDATE_NOTE, {
+    type: 'basic', iconUrl: 'icons/icon-128.png',
+    title: `Grab ${waiting.version} is available`,
+    message: res.auto ? 'Click to update.' : 'Click to see what\'s new.',
+  });
+}
+
+function scheduleUpdateChecks() {
+  ext.alarms.create(UPDATE_ALARM, { delayInMinutes: 1, periodInMinutes: 360 });
+}
+ext.runtime.onInstalled.addListener(scheduleUpdateChecks);
+ext.runtime.onStartup.addListener(scheduleUpdateChecks);
+ext.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === UPDATE_ALARM) checkForUpdate().catch(() => {});
+});
+
+// the notification opens the popup with its Update bar; where a browser
+// doesn't allow that from here, the release page
+ext.notifications.onClicked.addListener(async (id) => {
+  if (id !== UPDATE_NOTE) return;
+  ext.notifications.clear(id);
+  try {
+    await ext.action.openPopup();
+  } catch {
+    const { updateWaiting } = await ext.storage.session.get('updateWaiting');
+    if (updateWaiting && updateWaiting.notes) ext.tabs.create({ url: updateWaiting.notes });
+  }
+});
+
+// "Check for updates" switched off: no dot; switched on: look now
+ext.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.settings) return;
+  const before = (changes.settings.oldValue || {}).updates;
+  const now = (changes.settings.newValue || {}).updates;
+  if (before === now) return;
+  if (now === false) ext.storage.session.set({ updateWaiting: null }).then(restoreBadge);
+  else checkForUpdate().catch(() => {});
+});
 
 // ---------- this browser's login ----------
 //

@@ -159,7 +159,8 @@ instead, see Troubleshooting below.
 
 ## Updating
 
-**From the popup (from 0.4.3 on):** when a new version is out, the popup
+**From the popup (from 0.4.3 on):** when a new version is out, a blue dot
+appears on Grab's icon and a notification says so (once); the popup
 shows *"Grab X.Y.Z is available"*. Press **Update**: Grab downloads the new
 setup, checks it against the release's checksums, installs it silently and
 restarts the extension. Let running downloads finish, or pause them, first.
