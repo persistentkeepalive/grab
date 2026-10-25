@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Grab",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Download videos, full-size images, files and torrents. Everything runs on your computer through a local helper.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmL98+A5aTnXjz5ph3ITHiDGNy9/NhuZn9n5QpTetix7T4ijzuuZmpX4r548QbkXEg8/w20wTgQ+ZYeVuBzrPQOCp2I2mdfutP+qXpoClzEQeF/bOwTTsCHliGmpQH5VjrUxG/RBWwflb94WqyhTShsBHW3uv5Ilfyv3abO379j6nq8i5+kC5S7jgB+XJI9az8zAS2wxvRool6uh9cF8beZAQmwSS73kNkNrNDA4uDn8yXSBE2nYUmmd8dprxU04htKaPjLxZS++r26HahLSb1qoPuxLXyee+fEG3qO/KNa5plR1VNazhbMqJnB9+bUbBEKgLIcYasr5y8YSS4qnDZQIDAQAB",
   "permissions": [
