@@ -348,7 +348,13 @@ ext.contextMenus.onClicked.addListener(async (info, tab) => {
       const ctx = await contextInfo(tab, info.frameId);
       let v = (ctx && ctx.video) || { url: /^https?:/.test(info.srcUrl || '') ? info.srcUrl : page, page };
       if (v.fallback) {
-        const s = (await streamsForMenu(tab.id)).find((x) => !x.drm);
+        // the same rule as the button: only a stream that's surely this video's
+        const usable = (await streamsForMenu(tab.id, info.frameId)).filter((x) => !x.drm);
+        const s = usable.length === 1 || ((ctx && ctx.videoCount) || 1) <= 1 ? usable[0] : null;
+        if (!s && usable.length) {
+          notify('Pick the stream for this video', 'There are several videos here. Hover this one, press Download and choose its stream under Detected streams.');
+          break;
+        }
         if (s) v = { url: s.url, page: v.page, stream: true };
       }
       reportStart(await startVideo({ ...v, title: tab.title }, tab.id));
@@ -378,7 +384,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'grabVideo':
         return startVideo(msg, sender.tab && sender.tab.id);
       case 'streams':
-        return sender.tab ? streamsForMenu(sender.tab.id) : [];
+        return sender.tab ? streamsForMenu(sender.tab.id, sender.frameId) : [];
       case 'settings':
         return { ...(await getSettings()), windows: await isWindows() };
       case 'grabTorrent': // popup: a pasted magnet or .torrent link, or one found on a page
@@ -614,6 +620,7 @@ async function onHeaders(details) {
     entry = { kind: 'direct', url, mime: type, bytes: totalBytes(details.responseHeaders), children: [] };
   }
   entry.page = details.documentUrl || tab.url;
+  entry.frameId = details.frameId;
   entry.headers = sent || {};
   entry.seen = Date.now();
   entry.label = labelFor(entry);
@@ -646,7 +653,13 @@ ext.tabs.onUpdated.addListener((tabId, change) => {
 });
 
 // what the button menu shows, newest first
-async function streamsForMenu(tabId) {
+// what the button menu shows, newest first: the streams of the frame asking
+// (a player in an iframe shouldn't offer the page's other videos), or the
+// whole tab's when none were seen in that frame (a player that fetches from
+// a worker, say)
+async function streamsForMenu(tabId, frameId) {
   const list = await getStreams(tabId);
-  return list.map(({ url, label, drm, live, kind, page }) => ({ url, label, drm: !!drm, live: !!live, kind, page }));
+  const own = frameId == null ? [] : list.filter((s) => s.frameId === frameId);
+  return (own.length ? own : list)
+    .map(({ url, label, drm, live, kind, page }) => ({ url, label, drm: !!drm, live: !!live, kind, page }));
 }

@@ -1,0 +1,166 @@
+<!doctype html>
+<!-- Test page for the Download button (extension/content.js). Open it in a
+     browser, or headless (CI): it loads the real content script with stand-ins
+     for the extension APIs, drives the button, and prints PASS/FAIL lines.
+     The page title becomes PASS or FAIL. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>video-button test</title>
+<style>
+  body { margin: 0; font: 13px system-ui; }
+  video { display: block; width: 320px; height: 180px; background: #222; margin: 8px; }
+  #small { position: fixed; left: 8px; bottom: 4px; width: 240px; height: 130px; margin: 0; }
+  #out { position: fixed; top: 0; right: 0; width: 55%; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<pre id="out"></pre>
+<script>
+  // background and headless tabs pause animation frames; the button waits for one
+  window.requestAnimationFrame = (cb) => setTimeout(() => cb(performance.now()), 16);
+  // closed shadow roots can't be inspected: open them for the test only
+  const realAttach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function (init) { return realAttach.call(this, { ...init, mode: 'open' }); };
+
+  // stand-ins for the extension APIs content.js uses
+  const sent = [];
+  const fake = { streams: [], streamsDelay: 0 };
+  let contextListener = null;
+  globalThis.chrome = {
+    runtime: {
+      getURL: (p) => '../extension/' + p,
+      onMessage: { addListener: (fn) => { contextListener = fn; } },
+      sendMessage: async (msg) => {
+        sent.push(msg);
+        if (msg.cmd === 'settings') return { menu: true, blocklist: [] };
+        if (msg.cmd === 'streams') {
+          await new Promise((r) => setTimeout(r, fake.streamsDelay));
+          return fake.streams;
+        }
+        if (msg.cmd === 'grabVideo') return { ok: true };
+        return null;
+      },
+    },
+    storage: { onChanged: { addListener() {} } },
+  };
+</script>
+<script src="../extension/content.js"></script>
+<script>
+  const out = document.getElementById('out');
+  const stage = document.getElementById('stage');
+  let failures = 0;
+  const check = (cond, what) => { out.textContent += `${cond ? 'PASS' : 'FAIL'} ${what}\n`; failures += !cond; };
+  const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+
+  const holder = () => document.querySelector('grab-overlay');
+  const shadow = () => holder() && holder().shadowRoot;
+  const menuEl = () => shadow().querySelector('.menu');
+  const grabs = () => sent.filter((m) => m.cmd === 'grabVideo');
+
+  function setVideos(html) {
+    stage.innerHTML = html;
+    return [...stage.querySelectorAll('video')];
+  }
+
+  async function hover(video) {
+    const r = video.getBoundingClientRect();
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true }));
+    await frame(); await frame();
+  }
+
+  async function openMenu(video) {
+    await hover(video);
+    shadow().querySelector('button.main').click();
+    await tick();
+  }
+
+  function clickQuality(q) {
+    shadow().querySelector(`.menu button[data-q="${q}"]`).click();
+  }
+
+  async function closeAll() {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 5, clientY: window.innerHeight - 2, bubbles: true }));
+    await tick(450); // the button hides after 400 ms
+  }
+
+  (async () => {
+    await tick(50); // content.js installs its overlay after the settings answer
+
+    // 1. a page of lazy videos: each resolves to its own file
+    const lazy = setVideos(`
+      <video id="a" preload="none"><source src="https://media.example/a.webm" type="video/webm"><source src="https://media.example/a.mp4" type="video/mp4"></video>
+      <video id="b" preload="none"><source data-src="https://media.example/b.mp4"></video>
+      <video id="c" preload="none" data-src="https://media.example/c.mp4"></video>`);
+    const resolved = [];
+    for (const v of lazy) {
+      v.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      contextListener({ cmd: 'context' }, {}, (reply) => resolved.push(reply));
+    }
+    const urls = resolved.map((r) => r.video && r.video.url);
+    check(/media\.example\/a\.(webm|mp4)$/.test(urls[0]) && !resolved[0].video.fallback, `lazy <source>: its own file (${urls[0]})`);
+    check(/media\.example\/b\.mp4$/.test(urls[1]), `<source data-src>: its own file (${urls[1]})`);
+    check(/media\.example\/c\.mp4$/.test(urls[2]), `<video data-src>: its own file (${urls[2]})`);
+    check(resolved.every((r) => r.videoCount === 3), `the frame reports 3 videos (${resolved.map((r) => r.videoCount)})`);
+
+    await openMenu(lazy[1]);
+    clickQuality('720');
+    await tick(60);
+    check(grabs().length === 1 && /media\.example\/b\.mp4$/.test(grabs()[0].url) && !grabs()[0].stream,
+          `quality button on the second video sends that video (${grabs()[0] && grabs()[0].url})`);
+    await closeAll();
+
+    // 2. two players Grab can't see into, two streams: no guessing
+    sent.length = 0;
+    fake.streams = [{ url: 'https://cdn.example/x.m3u8', label: '1080p · HLS' }, { url: 'https://cdn.example/y.m3u8', label: '720p · HLS' }];
+    const blobs = setVideos('<video id="p1"></video><video id="p2"></video>');
+    await openMenu(blobs[1]);
+    clickQuality('best');
+    await tick(60);
+    check(grabs().length === 0, 'two videos, two streams: nothing sent without a choice');
+    const note = shadow().querySelector('.menu .note');
+    check(menuEl().classList.contains('open') && note && /pick/i.test(note.textContent), `menu stays open asking to pick (${note && note.textContent})`);
+    shadow().querySelector('.menu button[data-stream="1"]').click();
+    await tick(60);
+    check(grabs().length === 1 && grabs()[0].url === 'https://cdn.example/y.m3u8' && grabs()[0].stream, 'the picked stream is sent');
+    await closeAll();
+
+    // 3. one player, one stream, and a click faster than the stream list
+    sent.length = 0;
+    fake.streams = [{ url: 'https://cdn.example/only.m3u8', label: '720p · HLS' }];
+    fake.streamsDelay = 300;
+    const one = setVideos('<video id="solo"></video>');
+    await hover(one[0]);
+    shadow().querySelector('button.main').click();
+    clickQuality('best'); // before the streams arrive
+    await tick(500);
+    check(grabs().length === 1 && grabs()[0].url === 'https://cdn.example/only.m3u8',
+          `a quick click waits for the stream list (${grabs()[0] && grabs()[0].url})`);
+    fake.streamsDelay = 0;
+    await closeAll();
+
+    // 4. a small player near the bottom: every option stays reachable
+    fake.streams = [];
+    const small = setVideos('<video id="small"></video>');
+    await openMenu(small[0]);
+    const m = menuEl();
+    const r = m.getBoundingClientRect();
+    const inView = r.top >= 0 && r.bottom <= window.innerHeight + 1;
+    const scrolls = m.scrollHeight > m.clientHeight + 1;
+    const last = m.querySelector('button[data-q="audio"]');
+    m.scrollTop = m.scrollHeight;
+    await tick();
+    const lr = last.getBoundingClientRect();
+    check(inView, `menu inside the window (top ${Math.round(r.top)}, bottom ${Math.round(r.bottom)}, window ${window.innerHeight})`);
+    check(m.classList.contains('up') || scrolls, `opened upward or scrolls (up=${m.classList.contains('up')}, scrolls=${scrolls})`);
+    check(lr.bottom <= window.innerHeight + 1 && lr.top >= 0, '"Audio only" can be reached');
+
+    out.textContent += `\n${failures} failure(s)\n`;
+    document.title = failures ? 'FAIL' : 'PASS';
+  })().catch((e) => { out.textContent += `FAIL ${e.stack}\n`; document.title = 'FAIL'; });
+</script>
+</body>
+</html>

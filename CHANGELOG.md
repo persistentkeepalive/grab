@@ -5,6 +5,20 @@ What changed in each release of Grab. The newest is at the top.
 ## Unreleased
 
 ### Fixes
+- **The right video on pages with several.** Grab took a video's file only
+  from what the browser had loaded, and pages with many videos often load
+  none until they play, so it fell back to the newest stream in the tab:
+  another video's. It now reads the video's own `<source>` and lazy-load
+  addresses. Where it still can't tell which stream is whose (several
+  players, several streams), it asks you to pick instead of guessing.
+  Detected streams are kept per frame, so an embedded player only offers its
+  own.
+- **Downloads that didn't start:** clicking a quality before the stream list
+  had loaded sent the page instead (*"Unsupported URL"*), and for 2.5 s after
+  a download the button ignored clicks, even on another video. Both fixed;
+  *"Unsupported URL"* now says to play the video and pick its stream.
+- **The whole menu in small players:** it opens upward when there's more
+  room above, and scrolls when neither fits, so every option can be reached.
 - **Videos a site serves through a script** (an address that redirects to
   something like `remote_control.php`) no longer fail with *"The extracted
   extension ('php') is unusual"*. When the server says it's a video or audio

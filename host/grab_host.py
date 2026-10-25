@@ -1032,6 +1032,15 @@ def cookie_error_hint(job, errs):
     return why + ' In Grab\'s settings, set "Use my browser login" to "This browser", then press Retry.'
 
 
+def unsupported_hint(job, errs):
+    """yt-dlp doesn't know the site and got the page, not the video: say how
+    to get the video's own stream instead."""
+    if job["kind"] != "video" or job.get("stream") or not any("Unsupported URL" in l for l in errs):
+        return None
+    return ("Grab couldn't find the video on this page. Play it for a few seconds, then press Download "
+            "and pick it under Detected streams.")
+
+
 def aria2_hint(tail):
     """aria2's own words for these two say little; put them plainly."""
     for l in tail:
@@ -1233,7 +1242,7 @@ def run_worker(path):
     else:
         job["status"] = "error"
         errs = [l for l in tail if "ERROR" in l or "error" in l.lower()]
-        job["error"] = cookie_error_hint(job, errs) or aria2_hint(tail) or \
+        job["error"] = cookie_error_hint(job, errs) or unsupported_hint(job, errs) or aria2_hint(tail) or \
             (errs[-1] if errs else (tail[-1] if tail else f"exit code {rc}"))[:400]
         log(f"job {job['id']} failed rc={rc}: " + " | ".join(tail[-5:]))
     if job["status"] == "done":
