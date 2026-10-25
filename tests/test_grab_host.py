@@ -293,6 +293,117 @@ def test_aria2_output_parsing():
     assert gh.ARIA_DONE.search(done).group(1) == "/home/u/Downloads/Grabbed/x.iso"
 
 
+# ---------- videos a site serves through a script ----------
+
+@pytest.mark.parametrize("ctype,disp,ext", [
+    ("video/mp4", 'inline; filename="b3b59f.mp4"', "mp4"),
+    ("video/mp4", "", "mp4"),
+    ("video/webm; codecs=vp9", None, "webm"),
+    ("audio/mpeg", None, "mp3"),
+    ("application/octet-stream", 'attachment; filename="clip.mkv"', "mkv"),
+    ("application/octet-stream", "attachment; filename*=UTF-8''my%20clip.webm", "webm"),
+    ("video/mp4", 'attachment; filename="clip.mov"', "mov"),       # the server's name wins when it's media
+    # never media: refused, so yt-dlp's safety rule still applies
+    ("text/html", 'inline; filename="x.mp4"', None),
+    ("application/x-httpd-php", None, None),
+    ("application/octet-stream", 'attachment; filename="setup.exe"', None),
+    ("video/mp4", 'attachment; filename="evil.php"', "mp4"),      # a script's name: the type decides
+    (None, None, None),
+])
+def test_media_ext(ctype, disp, ext):
+    assert gh.media_ext(ctype, disp) == ext
+
+
+def test_safe_name():
+    assert gh.safe_name('a/b:c*?"d<e>|f') == "a_b_c___d_e__f"
+    assert gh.safe_name("  ..  ") == "video"
+    assert gh.safe_name(None, "x") == "x"
+    assert len(gh.safe_name("y" * 400)) == 150
+
+
+def failed_video_job(**kw):
+    job = video_job(stream=False, title="remote_control", page_title="A nice video | Site",
+                    url="https://site.example/get_file/1/abc/123.mp4/?br=1", cookies="firefox")
+    job.update(kw)
+    return job
+
+
+REFUSED = ["ERROR: The extracted extension ('php') is unusual and will be skipped for safety reasons."]
+
+
+def test_retry_as_direct_file(monkeypatch, state):
+    started = []
+    monkeypatch.setattr(gh, "spawn_worker", started.append)
+    monkeypatch.setattr(gh, "probe_media_ext", lambda job: "mp4")
+    job = failed_video_job()
+    assert gh.retry_as_direct_file(job, REFUSED) is True
+    assert job["kind"] == "file" and job["out"] == "A nice video _ Site.mp4" and job["status"] == "queued"
+    assert job["cookies"] == ""  # aria2 can't read a browser's cookie file
+    assert started == [job]
+    assert json.loads(gh.job_path(job["id"]).read_text(encoding="utf-8"))["out"] == "A nice video _ Site.mp4"
+
+
+@pytest.mark.parametrize("why,job,tail,ext", [
+    ("another error", failed_video_job(), ["ERROR: Unsupported URL"], "mp4"),
+    ("not media", failed_video_job(), REFUSED, None),
+    ("already retried once", failed_video_job(direct_retry=True), REFUSED, "mp4"),
+    ("not a video job", failed_video_job(kind="file"), REFUSED, "mp4"),
+])
+def test_retry_as_direct_file_only_when_it_should(monkeypatch, why, job, tail, ext):
+    monkeypatch.setattr(gh, "spawn_worker", lambda job: pytest.fail("started a download"))
+    monkeypatch.setattr(gh, "probe_media_ext", lambda job: ext)
+    assert gh.retry_as_direct_file(job, tail) is False, why
+
+
+def test_aria2_uses_the_chosen_name(monkeypatch):
+    monkeypatch.setattr(gh, "which", lambda name: "/usr/bin/" + name)
+    cmd = gh.aria2_cmd(aria2_job(kind="file", url="https://site.example/x", out="A video.mp4"))
+    assert cmd[cmd.index("--out") + 1] == "A video.mp4"
+
+
+def test_probe_media_ext_follows_the_redirect():
+    """A local server shaped like the site that showed this: a .mp4/ path that
+    redirects to remote_control.php, which serves video/mp4."""
+    import http.server
+    import threading
+
+    seen = {}
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.setdefault("paths", []).append(self.path)
+            seen["referer"], seen["range"] = self.headers.get("Referer"), self.headers.get("Range")
+            if self.path.startswith("/get_file/"):
+                self.send_response(302)
+                self.send_header("Location", "/remote_control.php?file=123")
+                self.end_headers()
+                return
+            self.send_response(206)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Disposition", 'inline; filename="b3b59f63.mp4"')
+            self.send_header("Content-Length", "1")
+            self.end_headers()
+            self.wfile.write(b"\0")
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_port}"
+        job = failed_video_job(url=base + "/get_file/1/abc/123.mp4/?br=1", page=base + "/videos/123/")
+        assert gh.probe_media_ext(job) == "mp4"
+        assert seen["paths"] == ["/get_file/1/abc/123.mp4/?br=1", "/remote_control.php?file=123"]
+        assert seen["referer"] == base + "/videos/123/" and seen["range"] == "bytes=0-0"
+    finally:
+        srv.shutdown()
+
+
+def test_probe_media_ext_when_the_server_is_gone():
+    assert gh.probe_media_ext(failed_video_job(url="http://127.0.0.1:9/x")) is None
+
+
 # ---------- the public tracker list ----------
 
 def test_public_trackers_falls_back_when_offline(monkeypatch):
