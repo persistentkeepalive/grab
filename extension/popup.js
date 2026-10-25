@@ -452,10 +452,12 @@ function showUpdate(text, { bad = false, notes = null, button = null } = {}) {
 let updatePoll = null;
 function followUpdate(target) {
   clearInterval(updatePoll);
+  // just the status: the setup reports "done" through it (Windows: read from
+  // its log), and fewer helper starts while it replaces the helper's files
   updatePoll = setInterval(async () => {
-    const [st, ping] = await Promise.all([native({ cmd: 'update_status' }), native({ cmd: 'ping' })]);
+    const st = await native({ cmd: 'update_status' });
     const s = st && st.status;
-    if ((ping && ping.ok && !newer(target, ping.version)) || (s && s.state === 'done')) {
+    if (s && s.state === 'done') {
       clearInterval(updatePoll);
       if (IS_FIREFOX) {
         showUpdate(`Grab ${target} is installed. Load the new extension-firefox (see the install guide).`);
@@ -471,7 +473,7 @@ function followUpdate(target) {
     } else if (s && s.state === 'installing') {
       showUpdate(`Installing Grab ${target}…`);
     }
-  }, 1000);
+  }, 1500);
 }
 
 async function installUpdate() {

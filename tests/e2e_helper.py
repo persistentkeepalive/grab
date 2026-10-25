@@ -338,8 +338,14 @@ def publish(base, name, data, sums=None):
 
 def wait_update(states, timeout):
     end = time.time() + timeout
+    st = {}
     while time.time() < end:
-        st = (nm({"cmd": "update_status"}).get("status") or {})
+        try:
+            st = nm({"cmd": "update_status"}).get("status") or {}
+        except (AssertionError, OSError, ValueError, subprocess.TimeoutExpired):
+            # the setup closes Grab's programs while it replaces them: a
+            # status call can be cut off then
+            st = {}
         if st.get("state") in states:
             return st
         time.sleep(1)
