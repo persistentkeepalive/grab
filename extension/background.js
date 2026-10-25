@@ -376,6 +376,21 @@ ext.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
+// The Download button's font files as base64, read once per service worker
+// (about 60 KB). The content script adds them with FontFace, so the fonts
+// don't have to be web-accessible.
+let fontFiles = null;
+function buttonFont() {
+  fontFiles = fontFiles || Promise.all([400, 600].map(async (weight) => {
+    const res = await fetch(ext.runtime.getURL(`fonts/ibm-plex-sans-latin-${weight}.woff2`));
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { weight, data: btoa(bin) };
+  })).catch((e) => { fontFiles = null; throw e; });
+  return fontFiles;
+}
+
 // ---------- messages from content script and popup ----------
 
 ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -385,6 +400,8 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return startVideo(msg, sender.tab && sender.tab.id);
       case 'streams':
         return sender.tab ? streamsForMenu(sender.tab.id, sender.frameId) : [];
+      case 'font': // the Download button's font, for the content script
+        return buttonFont();
       case 'settings':
         return { ...(await getSettings()), windows: await isWindows() };
       case 'grabTorrent': // popup: a pasted magnet or .torrent link, or one found on a page

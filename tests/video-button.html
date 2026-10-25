@@ -40,6 +40,15 @@
           return fake.streams;
         }
         if (msg.cmd === 'grabVideo') return { ok: true };
+        if (msg.cmd === 'font') {
+          // what the background sends: the font files as base64
+          return Promise.all([400, 600].map(async (weight) => {
+            const bytes = new Uint8Array(await (await fetch(`../extension/fonts/ibm-plex-sans-latin-${weight}.woff2`)).arrayBuffer());
+            let bin = '';
+            for (const b of bytes) bin += String.fromCharCode(b);
+            return { weight, data: btoa(bin) };
+          }));
+        }
         return null;
       },
     },
@@ -107,6 +116,14 @@
     check(resolved.every((r) => r.videoCount === 3), `the frame reports 3 videos (${resolved.map((r) => r.videoCount)})`);
 
     await openMenu(lazy[1]);
+    // the button's font: added through FontFace, with no extension address in the page
+    for (let i = 0; i < 40 && !document.fonts.check('600 12px "Grab Plex Sans"'); i++) await tick(50);
+    check(document.fonts.check('600 12px "Grab Plex Sans"') && document.fonts.check('400 12px "Grab Plex Sans"'),
+          'the button\'s font loaded (both weights)');
+    const loads = [...document.querySelectorAll('style, link, [src], [href]')]
+      .map((e) => `${e.textContent} ${e.getAttribute('src') || ''} ${e.getAttribute('href') || ''}`);
+    check(!loads.some((t) => /extension:|Grab Plex/.test(t)),
+          'no extension address or @font-face rule was added to the page');
     clickQuality('720');
     await tick(60);
     check(grabs().length === 1 && /media\.example\/b\.mp4$/.test(grabs()[0].url) && !grabs()[0].stream,

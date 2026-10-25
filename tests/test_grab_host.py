@@ -619,4 +619,12 @@ def test_firefox_manifest(tmp_path):
     m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert "key" not in m and m["background"] == {"scripts": ["background.js"]}
     assert m["browser_specific_settings"]["gecko"]["id"] == "grab@local.grab"
-    assert all("use_dynamic_url" not in r for r in m.get("web_accessible_resources", []))
+
+
+
+def test_extension_exposes_no_files_to_pages():
+    # web-accessible files let any site detect Grab by loading them; the
+    # button's font goes in through FontFace instead
+    m = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))
+    assert "web_accessible_resources" not in m
+    assert "getURL" not in (ROOT / "extension" / "content.js").read_text(encoding="utf-8")

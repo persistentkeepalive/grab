@@ -28,9 +28,6 @@ def main():
 
     manifest.pop("key", None)  # Chromium's fixed ID; Firefox uses GECKO_ID
     manifest["background"] = {"scripts": [manifest["background"]["service_worker"]]}
-    # Chromium-only; Firefox warns about it (its extension URLs are per-install anyway)
-    for res in manifest.get("web_accessible_resources", []):
-        res.pop("use_dynamic_url", None)
     manifest["browser_specific_settings"] = {
         "gecko": {
             "id": GECKO_ID,

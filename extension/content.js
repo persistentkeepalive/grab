@@ -208,16 +208,24 @@
     }
   });
 
-  // The button's font. @font-face doesn't take effect inside a shadow root,
-  // so it's declared on the page, under a name no site uses. Only once the
-  // button is first shown: most pages never need it.
+  // The button's font, under a name no site uses. A page can't load the
+  // extension's own files unless they're web-accessible, which would let
+  // sites detect Grab (and Chrome refuses the randomized addresses meant to
+  // prevent that), so the background hands over the font's bytes and they
+  // go in through the FontFace API: no extension address ever reaches the
+  // page. Only once the button is first shown: most pages never need it.
   let fontAdded = false;
-  function addFont() {
+  async function addFont() {
     if (fontAdded) return;
     fontAdded = true;
-    const style = document.createElement('style');
-    style.textContent = [400, 600].map((w) => `@font-face { font-family: "Grab Plex Sans"; font-weight: ${w}; font-display: swap; src: url("${ext.runtime.getURL(`fonts/ibm-plex-sans-latin-${w}.woff2`)}") format("woff2"); }`).join('\n');
-    (document.head || document.documentElement).appendChild(style);
+    try {
+      const files = (await ext.runtime.sendMessage({ cmd: 'font' })) || [];
+      for (const { weight, data } of files) {
+        const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+        const face = new FontFace('Grab Plex Sans', bytes, { weight: String(weight) });
+        document.fonts.add(await face.load());
+      }
+    } catch { /* the system font then */ }
   }
 
   function installOverlay() {
