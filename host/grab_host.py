@@ -291,18 +291,8 @@ def worker_python():
 
 
 def spawn_worker(job):
-    args = [worker_python(), os.path.abspath(__file__), "--worker", str(job_path(job["id"]))]
-    common = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
-    if not WINDOWS:
-        subprocess.Popen(args, start_new_session=True, **common)
-        return
-    flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-    try:
-        # leave Chrome's job object, if it has one, so closing Chrome doesn't
-        # take running downloads with it
-        subprocess.Popen(args, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **common)
-    except OSError:
-        subprocess.Popen(args, creationflags=flags, **common)
+    # detached, so closing Chrome doesn't take running downloads with it
+    spawn_detached([worker_python(), os.path.abspath(__file__), "--worker", str(job_path(job["id"]))])
 
 
 def request_stop(job, what):
@@ -603,8 +593,271 @@ def cmd_open(msg):
     return {"ok": True}
 
 
+# ---------- updating Grab itself ----------
+#
+# The popup asks whether a newer release is out (GitHub's "latest release",
+# at most every 6 hours) and offers to install it. The helper downloads that
+# release's package for this kind of install, checks it against the
+# release's SHA256SUMS, and installs it: on Windows by starting the new
+# Grab-Setup silently (detached: it replaces this helper), on Linux by
+# unpacking the tarball over the folder install.sh was run from and running
+# install.sh again. A git checkout is never overwritten.
+
+UPDATE_REPO = "persistentkeepalive/grab"
+UPDATE_API = os.environ.get("GRAB_UPDATE_API") or f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+UPDATE_CHECK = STATE_DIR / "update-check.json"   # the last answer, so the popup doesn't ask every time
+UPDATE_STATUS = STATE_DIR / "update.json"        # what an update is doing
+UPDATE_DIR = STATE_DIR / "updates"
+UPDATE_LOG = STATE_DIR / "update-setup.log"      # Grab-Setup's log, read to tell when it's done
+UPDATE_EVERY = 6 * 3600
+INSTALL_INFO = HOME / ".local" / "share" / "grab" / "install.json"  # Linux: written by install.sh
+VERSION_RE = re.compile(r"^v?(\d{1,4})\.(\d{1,4})\.(\d{1,6})$")
+
+
+def parse_version(s):
+    m = VERSION_RE.match(s or "") if isinstance(s, str) else None
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def linux_source_dir():
+    """The folder install.sh was run from, if it's an unpacked release (it
+    has install.sh and isn't a git checkout, which `git pull` updates)."""
+    try:
+        src = Path(json.loads(INSTALL_INFO.read_text(encoding="utf-8"))["source"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return src if (src / "install.sh").is_file() and not (src / ".git").exists() else None
+
+
+def update_package(version):
+    """The release file that updates this kind of install, or None when it
+    can't update itself (Windows install.cmd, a Linux git checkout...)."""
+    if WINDOWS:
+        return f"Grab-Setup-{version}.exe" if BUNDLED_BIN and BUNDLED_BIN.is_dir() else None
+    return f"grab-{version}-linux.tar.gz" if linux_source_dir() else None
+
+
+def update_url_ok(url):
+    """Only https from GitHub (tests point GRAB_UPDATE_API at a local server)."""
+    if not isinstance(url, str):
+        return False
+    if os.environ.get("GRAB_UPDATE_API"):
+        return url.startswith(("http://127.0.0.1:", "http://localhost:", "https://"))
+    host = urlsplit(url).hostname or ""
+    return url.startswith("https://") and (host == "github.com" or host.endswith(".github.com"))
+
+
+def fetch_url(url, limit, timeout=20):
+    from urllib.request import Request, urlopen
+    req = Request(url, headers={"User-Agent": f"Grab/{VERSION}", "Accept": "application/vnd.github+json"})
+    with urlopen(req, timeout=timeout) as r:
+        return r.read(limit)
+
+
+def latest_release(force=False):
+    """{"version", "notes", "assets": {name: url}} of the latest release,
+    from the last answer when it's under 6 hours old."""
+    if not force:
+        try:
+            seen = json.loads(UPDATE_CHECK.read_text(encoding="utf-8"))
+            if time.time() - seen["checked"] < UPDATE_EVERY:
+                return seen["release"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    data = json.loads(fetch_url(UPDATE_API, 2 * 1024 * 1024))
+    version = data.get("tag_name", "").lstrip("v")
+    if not parse_version(version) or data.get("draft") or data.get("prerelease"):
+        raise ValueError(f"not a release version: {data.get('tag_name')!r}")
+    assets = {a["name"]: a["browser_download_url"] for a in data.get("assets") or []
+              if isinstance(a, dict) and isinstance(a.get("name"), str) and update_url_ok(a.get("browser_download_url"))}
+    notes = data.get("html_url") if update_url_ok(data.get("html_url")) else None
+    release = {"version": version, "notes": notes, "assets": assets}
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    UPDATE_CHECK.write_text(json.dumps({"checked": time.time(), "release": release}), encoding="utf-8")
+    return release
+
+
+def write_update_status(**status):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    status["at"] = time.time()
+    tmp = UPDATE_STATUS.with_suffix(".tmp")
+    tmp.write_text(json.dumps(status), encoding="utf-8")
+    os.replace(tmp, UPDATE_STATUS)
+
+
+def read_update_status():
+    """What an update is doing: {"state": downloading|installing|done|error, ...}.
+    Grab-Setup reports only through its log, so "installing" turns into done
+    or error from that."""
+    try:
+        status = json.loads(UPDATE_STATUS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if status.get("state") == "installing" and WINDOWS:
+        try:
+            setup_log = UPDATE_LOG.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            setup_log = ""
+        if "Installation process succeeded" in setup_log:
+            status = {**status, "state": "done"}
+        elif time.time() - status.get("at", 0) > 600:
+            status = {**status, "state": "error", "error": "The new Grab-Setup didn't finish. Run it from the release page."}
+    return status
+
+
+def downloads_running():
+    return any(job.get("status") in ACTIVE and worker_alive(job) for job in cmd_list({})["jobs"])
+
+
+def cmd_update_check(msg):
+    current = {"ok": True, "current": VERSION, "status": read_update_status()}
+    try:
+        release = latest_release(force=bool(msg.get("force")))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        # offline, rate-limited, or a private repository (GitHub answers 404)
+        return {**current, "error": f"couldn't check for updates ({type(e).__name__})"}
+    package = update_package(release["version"])
+    return {**current, "latest": release["version"], "notes": release["notes"],
+            "newer": parse_version(release["version"]) > parse_version(VERSION),
+            # this install can update itself from this release
+            "auto": bool(package and package in release["assets"] and "SHA256SUMS" in release["assets"])}
+
+
+def cmd_update_status(_msg):
+    return {"ok": True, "current": VERSION, "status": read_update_status()}
+
+
+def cmd_update_install(_msg):
+    status = read_update_status() or {}
+    if status.get("state") in ("downloading", "installing") and time.time() - status.get("at", 0) < 600:
+        return {"ok": False, "error": "An update is already running."}
+    try:
+        release = latest_release()
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return {"ok": False, "error": f"Couldn't reach GitHub ({type(e).__name__})."}
+    if parse_version(release["version"]) <= parse_version(VERSION):
+        return {"ok": False, "error": "Grab is up to date."}
+    package = update_package(release["version"])
+    if not (package and package in release["assets"] and "SHA256SUMS" in release["assets"]):
+        return {"ok": False, "error": "This install can't update itself; download the new version from the release page."}
+    if downloads_running():
+        # the setup closes Grab's programs, which would stop them
+        return {"ok": False, "error": "Downloads are running. Pause them or let them finish, then update."}
+    write_update_status(state="downloading", version=release["version"], percent=0)
+    spawn_detached([worker_python(), os.path.abspath(__file__), "--update"])
+    return {"ok": True, "version": release["version"]}
+
+
+def spawn_detached(args):
+    """Start a program that outlives this one: on Windows it leaves Chrome's
+    job object, if there is one, so closing Chrome doesn't end it."""
+    common = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    if not WINDOWS:
+        return subprocess.Popen(args, start_new_session=True, **common)
+    flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    try:
+        return subprocess.Popen(args, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **common)
+    except OSError:
+        return subprocess.Popen(args, creationflags=flags, **common)
+
+
+def expected_sha256(sums, name):
+    """The SHA-256 SHA256SUMS lists for `name` ("<hex>  <name>" lines)."""
+    for line in sums.splitlines():
+        parts = line.strip().split()
+        if len(parts) == 2 and parts[1].lstrip("*") == name and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+            return parts[0].lower()
+    return None
+
+
+def download_verified(url, dest, sha256, version):
+    """Download url to dest, with progress in the update status, and keep it
+    only if its SHA-256 is the one expected."""
+    import hashlib
+    from urllib.request import Request, urlopen
+    part = dest.with_name(dest.name + ".part")
+    digest = hashlib.sha256()
+    req = Request(url, headers={"User-Agent": f"Grab/{VERSION}"})
+    with urlopen(req, timeout=30) as r, open(part, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        done, last = 0, 0.0
+        while chunk := r.read(256 * 1024):
+            f.write(chunk)
+            digest.update(chunk)
+            done += len(chunk)
+            if total and time.time() - last > 0.5:
+                write_update_status(state="downloading", version=version, percent=round(done * 100 / total, 1))
+                last = time.time()
+    if digest.hexdigest() != sha256:
+        part.unlink(missing_ok=True)
+        raise ValueError("the download didn't match the release's checksum, so it wasn't installed")
+    os.replace(part, dest)
+
+
+def safe_extract(tar_path, dest):
+    """Unpack a release tarball: plain files and folders under one top
+    folder only, nothing that would land outside dest."""
+    import tarfile
+    with tarfile.open(tar_path, "r:gz") as tar:
+        members = tar.getmembers()
+        tops = {m.name.split("/", 1)[0] for m in members}
+        for m in members:
+            target = (dest / m.name).resolve()
+            if len(tops) != 1 or not (m.isfile() or m.isdir()) or m.name.startswith(("/", "\\")) \
+                    or ".." in Path(m.name).parts or dest.resolve() not in target.parents:
+                raise ValueError(f"unexpected entry in the package: {m.name}")
+        try:
+            tar.extractall(dest, filter="data")  # Python's own checks too, where it has them
+        except TypeError:
+            tar.extractall(dest)
+    return dest / tops.pop()
+
+
+def run_update():
+    """The --update worker: download, verify, install. Writes its progress to
+    UPDATE_STATUS for the popup."""
+    version = "?"
+    try:
+        release = latest_release()
+        version = release["version"]
+        package = update_package(version)
+        sums = fetch_url(release["assets"]["SHA256SUMS"], 64 * 1024).decode("utf-8", "replace")
+        sha256 = expected_sha256(sums, package)
+        if not sha256:
+            raise ValueError(f"SHA256SUMS doesn't list {package}")
+        UPDATE_DIR.mkdir(parents=True, exist_ok=True)
+        for old in UPDATE_DIR.iterdir():  # earlier updates' files
+            shutil.rmtree(old, ignore_errors=True) if old.is_dir() else old.unlink(missing_ok=True)
+        path = UPDATE_DIR / package
+        download_verified(release["assets"][package], path, sha256, version)
+        log(f"update: {package} downloaded and verified")
+        if WINDOWS:
+            UPDATE_LOG.unlink(missing_ok=True)
+            write_update_status(state="installing", version=version)
+            # detached: the setup closes this program, then replaces it
+            spawn_detached([str(path), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={UPDATE_LOG}"])
+            return 0
+        src = linux_source_dir()
+        write_update_status(state="installing", version=version)
+        new = safe_extract(path, UPDATE_DIR / "unpacked")
+        shutil.copytree(new, src, dirs_exist_ok=True)
+        (src / "install.sh").chmod(0o755)
+        r = subprocess.run(["bash", str(src / "install.sh")], cwd=src, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300)
+        log("update: install.sh: " + " | ".join(l for l in r.stdout.splitlines() if l.strip())[-400:])
+        if r.returncode:
+            raise ValueError(f"install.sh failed (exit code {r.returncode})")
+        write_update_status(state="done", version=version)
+    except Exception as e:  # always leave a status the popup can show
+        log(f"update to {version} failed: {e!r}")
+        write_update_status(state="error", version=version, error=f"Update failed: {e}")
+    return 0
+
+
 COMMANDS = {"ping": cmd_ping, "start": cmd_start, "list": cmd_list, "cancel": cmd_cancel,
-            "pause": cmd_pause, "resume": cmd_resume, "clear": cmd_clear, "open": cmd_open}
+            "pause": cmd_pause, "resume": cmd_resume, "clear": cmd_clear, "open": cmd_open,
+            "update_check": cmd_update_check, "update_status": cmd_update_status,
+            "update_install": cmd_update_install}
 
 
 def read_message():
@@ -1337,4 +1590,6 @@ def notify(job):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--worker":
         sys.exit(run_worker(sys.argv[2]))
+    if len(sys.argv) == 2 and sys.argv[1] == "--update":
+        sys.exit(run_update())
     serve()

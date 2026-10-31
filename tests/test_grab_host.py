@@ -27,6 +27,9 @@ def state(tmp_path, monkeypatch):
         "STATE_DIR": st, "JOBS_DIR": st / "jobs", "COOKIES_DIR": st / "cookies", "LOG": st / "host.log",
         "IMPERSONATE_CHECK": st / "impersonate.json", "YTDLP_UPDATE_STAMP": st / "ytdlp-update",
         "YTDLP_UPDATE_LOCK": st / "ytdlp-updating", "OUT_DIR": tmp_path / "out",
+        "UPDATE_CHECK": st / "update-check.json", "UPDATE_STATUS": st / "update.json",
+        "UPDATE_DIR": st / "updates", "UPDATE_LOG": st / "update-setup.log",
+        "INSTALL_INFO": tmp_path / "share" / "install.json",
     }.items():
         monkeypatch.setattr(gh, name, value)
     return st
@@ -628,3 +631,236 @@ def test_extension_exposes_no_files_to_pages():
     m = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))
     assert "web_accessible_resources" not in m
     assert "getURL" not in (ROOT / "extension" / "content.js").read_text(encoding="utf-8")
+
+
+# ---------- updating Grab itself ----------
+
+class FakeGitHub:
+    """A local server answering like GitHub's releases: /latest (the release
+    JSON) and /files/<name> (the release's files)."""
+
+    def __init__(self):
+        import http.server
+        import threading
+        self.files, self.release, self.status = {}, {}, 200
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/latest":
+                    body, code = json.dumps(fake.release).encode(), fake.status
+                elif self.path.startswith("/files/") and self.path[7:] in fake.files:
+                    body, code = fake.files[self.path[7:]], 200
+                else:
+                    body, code = b"not found", 404
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.srv.server_port}"
+
+    def publish(self, version, files, sums=None):
+        import hashlib
+        self.files = dict(files)
+        self.files["SHA256SUMS"] = sums if sums is not None else "".join(
+            f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in files.items()).encode()
+        self.release = {"tag_name": f"v{version}", "html_url": f"https://github.com/o/r/releases/tag/v{version}",
+                        "assets": [{"name": n, "browser_download_url": f"{self.base}/files/{n}"} for n in self.files]}
+
+
+@pytest.fixture
+def github(monkeypatch):
+    fake = FakeGitHub()
+    monkeypatch.setenv("GRAB_UPDATE_API", fake.base + "/latest")
+    monkeypatch.setattr(gh, "UPDATE_API", fake.base + "/latest")
+    yield fake
+    fake.srv.shutdown()
+
+
+@pytest.fixture
+def setup_install(monkeypatch, tmp_path):
+    """A Windows install made by Grab-Setup (it has bin)."""
+    (tmp_path / "bin").mkdir()
+    monkeypatch.setattr(gh, "WINDOWS", True)
+    monkeypatch.setattr(gh, "BUNDLED_BIN", tmp_path / "bin")
+    monkeypatch.setattr(gh, "VERSION", "0.4.2")
+
+
+def test_parse_version():
+    assert gh.parse_version("v0.4.10") == (0, 4, 10) > gh.parse_version("0.4.9")
+    for bad in ("0.4", "v1.2.3-beta", "1.2.3.4", "", None, 5, "x.y.z"):
+        assert gh.parse_version(bad) is None
+
+
+def test_update_url_ok(monkeypatch):
+    monkeypatch.delenv("GRAB_UPDATE_API", raising=False)
+    assert gh.update_url_ok("https://github.com/o/r/releases/download/v1.0.0/x.exe")
+    assert gh.update_url_ok("https://api.github.com/repos/o/r/releases/latest")
+    for bad in ("http://github.com/x", "https://github.com.evil.example/x", "https://evil.example/github.com/x",
+                "file:///etc/passwd", None):
+        assert not gh.update_url_ok(bad)
+
+
+def test_expected_sha256():
+    sums = "a" * 64 + "  Grab-Setup-1.0.0.exe\n" + "b" * 64 + " *grab-1.0.0-linux.tar.gz\nnot a line\n"
+    assert gh.expected_sha256(sums, "Grab-Setup-1.0.0.exe") == "a" * 64
+    assert gh.expected_sha256(sums, "grab-1.0.0-linux.tar.gz") == "b" * 64
+    assert gh.expected_sha256(sums, "other.exe") is None
+    assert gh.expected_sha256("zz  Grab-Setup-1.0.0.exe", "Grab-Setup-1.0.0.exe") is None
+
+
+def test_update_package(monkeypatch, tmp_path, setup_install):
+    assert gh.update_package("1.0.0") == "Grab-Setup-1.0.0.exe"
+    monkeypatch.setattr(gh, "BUNDLED_BIN", None)  # install.cmd: no bundled tools
+    assert gh.update_package("1.0.0") is None
+    monkeypatch.setattr(gh, "WINDOWS", False)
+    src = tmp_path / "grab-src"
+    src.mkdir()
+    (src / "install.sh").write_text("#!/bin/sh\n")
+    gh.INSTALL_INFO.parent.mkdir(parents=True)
+    gh.INSTALL_INFO.write_text(json.dumps({"source": str(src)}))
+    assert gh.update_package("1.0.0") == "grab-1.0.0-linux.tar.gz"
+    (src / ".git").mkdir()  # a git checkout: `git pull` updates it
+    assert gh.update_package("1.0.0") is None
+
+
+def test_check_finds_a_newer_release(github, setup_install):
+    github.publish("0.5.0", {"Grab-Setup-0.5.0.exe": b"new setup"})
+    r = gh.cmd_update_check({})
+    assert r["ok"] and r["newer"] and r["auto"] and r["latest"] == "0.5.0" and r["current"] == "0.4.2"
+    assert r["notes"] == "https://github.com/o/r/releases/tag/v0.5.0"
+    github.publish("0.6.0", {"Grab-Setup-0.6.0.exe": b"newer"})
+    assert gh.cmd_update_check({})["latest"] == "0.5.0"            # answered from the last check
+    assert gh.cmd_update_check({"force": True})["latest"] == "0.6.0"
+
+
+def test_check_up_to_date_and_never_older(github, setup_install):
+    github.publish("0.4.2", {"Grab-Setup-0.4.2.exe": b"same"})
+    assert gh.cmd_update_check({})["newer"] is False
+    github.publish("0.3.0", {"Grab-Setup-0.3.0.exe": b"old"})
+    assert gh.cmd_update_check({"force": True})["newer"] is False
+
+
+def test_check_private_repo_or_offline(github, setup_install):
+    github.status = 404  # what GitHub answers for a private repository
+    r = gh.cmd_update_check({})
+    assert r["ok"] and "error" in r and "newer" not in r
+
+
+def test_check_skips_prereleases_and_bad_assets(github, setup_install):
+    github.publish("0.5.0", {"Grab-Setup-0.5.0.exe": b"x"})
+    github.release["prerelease"] = True
+    assert "error" in gh.cmd_update_check({})
+    github.publish("0.5.0", {"Grab-Setup-0.5.0.exe": b"x"})
+    github.release["assets"][0]["browser_download_url"] = "ftp://evil.example/Grab-Setup-0.5.0.exe"
+    r = gh.cmd_update_check({"force": True})
+    assert r["newer"] and r["auto"] is False  # no trustworthy package: offer the release page only
+
+
+def test_install_refuses(github, setup_install, monkeypatch):
+    monkeypatch.setattr(gh, "spawn_detached", lambda args: pytest.fail("started an update"))
+    github.publish("0.4.2", {"Grab-Setup-0.4.2.exe": b"same"})
+    assert "up to date" in gh.cmd_update_install({})["error"]
+    github.publish("0.5.0", {"grab-0.5.0-linux.tar.gz": b"only linux"})
+    gh.cmd_update_check({"force": True})
+    assert "can't update itself" in gh.cmd_update_install({})["error"]
+    github.publish("0.5.0", {"Grab-Setup-0.5.0.exe": b"new"})
+    gh.cmd_update_check({"force": True})
+    monkeypatch.setattr(gh, "downloads_running", lambda: True)
+    assert "Downloads are running" in gh.cmd_update_install({})["error"]
+    monkeypatch.setattr(gh, "downloads_running", lambda: False)
+    gh.write_update_status(state="downloading", version="0.5.0", percent=10)
+    assert "already running" in gh.cmd_update_install({})["error"]
+
+
+def test_install_starts_the_worker(github, setup_install, monkeypatch):
+    started = []
+    monkeypatch.setattr(gh, "spawn_detached", started.append)
+    monkeypatch.setattr(gh, "downloads_running", lambda: False)
+    github.publish("0.5.0", {"Grab-Setup-0.5.0.exe": b"new"})
+    r = gh.cmd_update_install({})
+    assert r == {"ok": True, "version": "0.5.0"} and started[0][-1] == "--update"
+    assert gh.read_update_status()["state"] == "downloading"
+
+
+def test_windows_update_runs_the_verified_setup(github, setup_install, monkeypatch):
+    github.publish("0.5.0", {"Grab-Setup-0.5.0.exe": b"the new setup"})
+    started = []
+    monkeypatch.setattr(gh, "spawn_detached", started.append)
+    gh.run_update()
+    exe = gh.UPDATE_DIR / "Grab-Setup-0.5.0.exe"
+    assert exe.read_bytes() == b"the new setup"
+    assert started == [[str(exe), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={gh.UPDATE_LOG}"]]
+    assert gh.read_update_status()["state"] == "installing"
+    gh.UPDATE_LOG.write_text("... Installation process succeeded.\n")
+    assert gh.read_update_status()["state"] == "done"
+
+
+def test_update_with_a_bad_checksum_installs_nothing(github, setup_install, monkeypatch):
+    github.publish("0.5.0", {"Grab-Setup-0.5.0.exe": b"tampered"}, sums=b"0" * 64 + b"  Grab-Setup-0.5.0.exe\n")
+    monkeypatch.setattr(gh, "spawn_detached", lambda args: pytest.fail("ran an unverified setup"))
+    gh.run_update()
+    status = gh.read_update_status()
+    assert status["state"] == "error" and "checksum" in status["error"]
+    assert not any(gh.UPDATE_DIR.glob("Grab-Setup-*"))
+
+
+def make_tarball(entries):
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in entries.items():
+            info = tarfile.TarInfo(name)
+            if data is None:
+                info.type = tarfile.SYMTYPE
+                info.linkname = "/etc/passwd"
+                tar.addfile(info)
+            else:
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("entries", [
+    {"grab-1.0.0/ok.txt": b"x", "grab-1.0.0/../../evil.txt": b"x"},
+    {"grab-1.0.0/link": None},
+    {"grab-1.0.0/a": b"x", "other/b": b"x"},
+    {"/abs.txt": b"x"},
+])
+def test_safe_extract_refuses(tmp_path, entries):
+    tar = tmp_path / "t.tar.gz"
+    tar.write_bytes(make_tarball(entries))
+    with pytest.raises(ValueError):
+        gh.safe_extract(tar, tmp_path / "out")
+    assert not (tmp_path / "evil.txt").exists()
+
+
+def test_linux_update_unpacks_over_the_folder_and_reruns_install_sh(github, monkeypatch, tmp_path):
+    monkeypatch.setattr(gh, "WINDOWS", False)
+    monkeypatch.setattr(gh, "VERSION", "0.4.2")
+    src = tmp_path / "grab-0.4.2"
+    (src / "extension").mkdir(parents=True)
+    (src / "install.sh").write_text("old")
+    gh.INSTALL_INFO.parent.mkdir(parents=True)
+    gh.INSTALL_INFO.write_text(json.dumps({"source": str(src)}))
+    github.publish("0.5.0", {"grab-0.5.0-linux.tar.gz": make_tarball({
+        "grab-0.5.0/install.sh": b"#!/bin/sh\necho new\n", "grab-0.5.0/extension/content.js": b"new content"})})
+    ran = []
+
+    def fake_run(cmd, **kw):
+        ran.append((cmd, kw["cwd"]))
+        return subprocess.CompletedProcess(cmd, 0, "helper OK")
+
+    monkeypatch.setattr(gh.subprocess, "run", fake_run)
+    gh.run_update()
+    assert gh.read_update_status()["state"] == "done", gh.read_update_status()
+    assert (src / "extension" / "content.js").read_text() == "new content"
+    assert (src / "install.sh").read_text().startswith("#!/bin/sh")
+    assert ran == [(["bash", str(src / "install.sh")], src)]

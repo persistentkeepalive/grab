@@ -4,6 +4,21 @@ What changed in each release of Grab. The newest is at the top.
 
 ## Unreleased
 
+### Updates from the popup
+- **Grab tells you when a new version is out** and installs it for you: a
+  blue dot appears on its toolbar icon, a notification says so once per new
+  version (clicking it opens the popup), and the popup shows *"Grab X.Y.Z is
+  available"* with **What's new** and **Update**. Grab downloads the new release, checks it against the
+  release's `SHA256SUMS` (a file that doesn't match is never installed),
+  installs it (Windows: the new Grab-Setup, silently; Linux: the new tar.gz
+  over your Grab folder, then `install.sh`) and restarts the extension.
+- It checks GitHub about every 6 hours (Chrome's `alarms` permission, which
+  shows no warning), and only while
+  **Settings → Check for updates** is on (the default). It doesn't update
+  while downloads are running, never goes to an older version, and leaves a
+  `git clone` and `install.cmd` installs to you (it links the release page).
+- `install.sh` remembers where Grab was unpacked, for the updater.
+
 ### Fixes
 - **No more "Unsafe attempt to load URL chrome-extension://…/fonts/…" errors**
   on pages like YouTube. The Download button's font now goes into the page
