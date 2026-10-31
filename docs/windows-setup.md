@@ -140,7 +140,9 @@ instead, see Troubleshooting below.
 | See progress, pause, resume, cancel | Click the Grab icon in the toolbar |
 
 - Files go to **Downloads\Grabbed**, and you get a notification when each one
-  finishes.
+  finishes. To use another folder: **Settings → Save downloads to → Choose…**.
+  Videos, files, torrents and full-size images all go there; if it isn't
+  available (an unplugged drive), Grab uses Downloads\Grabbed until it's back.
 - **Private, members-only or age-restricted videos:** log in to the site in
   your browser, then in the Grab popup open **Settings → Use my browser
   login → This browser**.

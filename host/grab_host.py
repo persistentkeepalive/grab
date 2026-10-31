@@ -80,7 +80,34 @@ else:
 
 JOBS_DIR = STATE_DIR / "jobs"
 COOKIES_DIR = STATE_DIR / "cookies"
-OUT_DIR = Path(os.environ.get("GRAB_OUT_DIR", DOWNLOADS / "Grabbed"))
+SETTINGS_FILE = STATE_DIR / "settings.json"   # the helper's own settings (the download folder)
+DEFAULT_OUT_DIR = DOWNLOADS / "Grabbed"
+
+
+def read_settings():
+    try:
+        s = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        return s if isinstance(s, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def resolve_out_dir():
+    """Where downloads go, and why: GRAB_OUT_DIR (tests, scripts) > the folder
+    chosen in Settings, while it exists and can be written to > Downloads/Grabbed.
+    A chosen folder that's gone (an unplugged drive) falls back, it isn't lost."""
+    if os.environ.get("GRAB_OUT_DIR"):
+        return Path(os.environ["GRAB_OUT_DIR"]), "env"
+    chosen = read_settings().get("out_dir")
+    if isinstance(chosen, str) and chosen:
+        p = Path(chosen)
+        if p.is_absolute() and p.is_dir() and os.access(p, os.W_OK):
+            return p, "custom"
+        return DEFAULT_OUT_DIR, "missing"
+    return DEFAULT_OUT_DIR, "default"
+
+
+OUT_DIR, OUT_DIR_SOURCE = resolve_out_dir()
 LOG = STATE_DIR / "host.log"
 LOG_MAX = 1024 * 1024  # then host.log becomes host.log.1, replacing the last one
 
@@ -374,6 +401,9 @@ def cmd_ping(_msg):
         "aria2": bool(which("aria2c")),
         "ffmpeg": bool(which("ffmpeg")),
         "outDir": str(OUT_DIR),
+        # default | custom (chosen in Settings) | missing (chosen, but gone) | env (GRAB_OUT_DIR)
+        "outDirSource": OUT_DIR_SOURCE,
+        "outDirChosen": read_settings().get("out_dir"),
         "platform": "windows" if WINDOWS else "linux",
     }
 
@@ -433,6 +463,9 @@ def cmd_start(msg):
         "queued_at": time.time(),
         "ended": None,
     }
+    if kind == "file" and isinstance(msg.get("out"), str) and msg["out"].strip():
+        # a name the extension chose (a full-size image's); a name, never a path
+        job["out"] = safe_name(msg["out"], "download")
     if cookies == THIS_BROWSER:
         write_cookie_file(job["id"], msg.get("cookieJar"))
     write_job(job, final=True)
@@ -591,6 +624,98 @@ def cmd_open(msg):
     subprocess.Popen([opener, str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
     return {"ok": True}
+
+
+# ---------- the download folder ----------
+
+def writable_dir(path):
+    """An existing absolute folder this user can create files in (tried for
+    real: os.access can't see Windows' access rules)."""
+    import tempfile
+    p = Path(path)
+    if not p.is_absolute() or not p.is_dir():
+        return False
+    try:
+        with tempfile.NamedTemporaryFile(dir=p, prefix=".grab-write-test-"):
+            pass
+        return True
+    except OSError:
+        return False
+
+
+def save_out_dir(path):
+    """Remember `path` as the download folder (None: back to the default)."""
+    settings = read_settings()
+    if path is None:
+        settings.pop("out_dir", None)
+    else:
+        settings["out_dir"] = str(Path(path))
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = SETTINGS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(settings), encoding="utf-8")
+    os.replace(tmp, SETTINGS_FILE)
+
+
+def cmd_set_out_dir(msg):
+    path = msg.get("path")
+    if path is None:
+        save_out_dir(None)
+        return {"ok": True, "outDir": str(DEFAULT_OUT_DIR)}
+    if not isinstance(path, str) or not path.strip() or len(path) > 1000 or "\0" in path:
+        return {"ok": False, "error": "That isn't a folder path."}
+    path = os.path.expanduser(path.strip())
+    if not Path(path).is_absolute():
+        return {"ok": False, "error": "Use a full path, like D:\\Videos." if WINDOWS else "Use a full path, like ~/Videos."}
+    if not Path(path).is_dir():
+        return {"ok": False, "error": "That folder doesn't exist."}
+    if not writable_dir(path):
+        return {"ok": False, "error": "Grab can't save files in that folder."}
+    save_out_dir(path)
+    return {"ok": True, "outDir": str(Path(path))}
+
+
+WINDOWS_FOLDER_PICKER = r"""
+Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.FolderBrowserDialog
+$d.Description = 'Where should Grab save downloads?'
+$d.ShowNewFolderButton = $true
+if ($env:GRAB_CURRENT -and (Test-Path -LiteralPath $env:GRAB_CURRENT)) { $d.SelectedPath = $env:GRAB_CURRENT }
+$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $d.SelectedPath }
+"""
+
+
+def pick_folder():
+    """Ask with the system's folder dialog. The chosen path, "" if cancelled,
+    None if there's no dialog to show (Linux without zenity or kdialog)."""
+    env = dict(os.environ, GRAB_CURRENT=str(OUT_DIR))
+    if WINDOWS:
+        cmd = ["powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS_FOLDER_PICKER]
+    elif shutil.which("zenity"):
+        cmd = ["zenity", "--file-selection", "--directory", "--title=Where should Grab save downloads?",
+               f"--filename={OUT_DIR}/"]
+    elif shutil.which("kdialog"):
+        cmd = ["kdialog", "--getexistingdirectory", str(OUT_DIR), "--title", "Where should Grab save downloads?"]
+    else:
+        return None
+    r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                       text=True, encoding="utf-8", errors="replace", timeout=900, creationflags=NO_WINDOW)
+    return r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else ""
+
+
+def cmd_pick_out_dir(_msg):
+    """The folder dialog, then the same checks as typing a path. Saves the
+    choice itself: the popup may have closed while the dialog was open."""
+    try:
+        path = pick_folder()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"ok": False, "error": f"Couldn't open a folder dialog ({type(e).__name__}); type the folder instead."}
+    if path is None:
+        return {"ok": False, "error": "No folder dialog here (install zenity or kdialog); type the folder instead."}
+    if not path:
+        return {"ok": True, "cancelled": True, "outDir": str(OUT_DIR)}
+    return cmd_set_out_dir({"path": path})
 
 
 # ---------- updating Grab itself ----------
@@ -857,7 +982,8 @@ def run_update():
 COMMANDS = {"ping": cmd_ping, "start": cmd_start, "list": cmd_list, "cancel": cmd_cancel,
             "pause": cmd_pause, "resume": cmd_resume, "clear": cmd_clear, "open": cmd_open,
             "update_check": cmd_update_check, "update_status": cmd_update_status,
-            "update_install": cmd_update_install}
+            "update_install": cmd_update_install,
+            "set_out_dir": cmd_set_out_dir, "pick_out_dir": cmd_pick_out_dir}
 
 
 def read_message():

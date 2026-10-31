@@ -338,7 +338,7 @@ function imageFilename(url, type) {
   return `Grabbed/${base}`;
 }
 
-async function saveImage(srcUrl, hintUrl) {
+async function saveImage(srcUrl, hintUrl, page, tabId) {
   if (!/^(https?|data):/.test(srcUrl)) {
     notify('Can\'t save this image', 'It isn\'t a normal web address (blob/inline).');
     return;
@@ -359,6 +359,22 @@ async function saveImage(srcUrl, hintUrl) {
   }
   const name = chosen.startsWith('data:') ? 'Grabbed/image' : imageFilename(chosen, type);
   const suffix = (name.match(/\.\w+$/) || [''])[0];
+  // a download folder chosen in Grab's settings: the browser can only save
+  // inside its own download folder, so the helper saves it there (and it's
+  // in Grab's list). Inline data: images stay with the browser.
+  if (!chosen.startsWith('data:')) {
+    const ping = await native({ cmd: 'ping' });
+    if (ping && ping.ok && ['custom', 'env'].includes(ping.outDirSource)) {
+      const settings = await getSettings();
+      const login = settings.cookies === 'this' ? await loginFields(settings, [chosen, page], tabId) : {};
+      const res = await native({ cmd: 'start', kind: 'file', url: chosen, page, out: name.replace(/^Grabbed\//, ''), ...login });
+      if (res && res.ok) {
+        flashBadge('✓', '#16a34a');
+        return;
+      }
+      // otherwise the browser saves it, as without a chosen folder
+    }
+  }
   // Chrome refuses some names (e.g. Windows-reserved "CON.jpg"); then use a plain one
   for (const filename of [name, `Grabbed/image-${Date.now()}${suffix}`]) {
     try {
@@ -416,7 +432,7 @@ ext.contextMenus.onClicked.addListener(async (info, tab) => {
   switch (info.menuItemId) {
     case 'grab-image': {
       const ctx = await contextInfo(tab, info.frameId);
-      await saveImage(info.srcUrl, ctx && ctx.image);
+      await saveImage(info.srcUrl, ctx && ctx.image, page, tab.id);
       break;
     }
     case 'grab-video': {
@@ -483,7 +499,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return startTorrent({ url: String(msg.url || '').trim(), page: typeof msg.page === 'string' ? msg.page : undefined });
       case 'native': // popup passthrough: ping / list / cancel / clear / open
         if (!['ping', 'list', 'cancel', 'pause', 'resume', 'clear', 'open',
-          'update_check', 'update_status', 'update_install'].includes(msg.msg && msg.msg.cmd)) {
+          'update_check', 'update_status', 'update_install', 'set_out_dir', 'pick_out_dir'].includes(msg.msg && msg.msg.cmd)) {
           return { ok: false, error: 'not allowed' };
         }
         if (msg.msg.cmd === 'resume') {

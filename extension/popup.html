@@ -64,7 +64,9 @@
 
   .section { padding: 8px 12px 12px; }
   label { display: block; margin-top: 12px; }
-  label:first-child { margin-top: 4px; }
+  label:first-child, .field:first-child { margin-top: 4px; }
+  .field { margin-top: 12px; }
+  #outDirSave { flex: 1; }
   .row { display: flex; gap: 6px; margin-top: 8px; }
   input[type="text"], select, textarea { font: inherit; color: var(--fg); background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
   input[type="text"]:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 0; border-color: var(--accent); }
@@ -132,6 +134,11 @@
   </div>
 
   <div class="panel section" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+    <div class="field">Save downloads to
+      <div class="row"><input id="outDir" type="text" spellcheck="false" autocomplete="off" aria-label="Download folder"><button id="outDirPick">Choose…</button></div>
+      <div class="row"><button id="outDirSave">Save</button><button id="outDirReset">Use the default</button></div>
+      <div class="hint" id="outDirHint">Videos, files, torrents and full-size images go here.</div>
+    </div>
     <label><input type="checkbox" id="menu"> Show quality menu (off = always best)</label>
     <label><input type="checkbox" id="updates"> Check for updates
       <div class="hint" id="updateInfo">Asks GitHub for the latest release, at most every 6 hours. Updates install only when you press Update.</div>

@@ -30,6 +30,7 @@ def state(tmp_path, monkeypatch):
         "UPDATE_CHECK": st / "update-check.json", "UPDATE_STATUS": st / "update.json",
         "UPDATE_DIR": st / "updates", "UPDATE_LOG": st / "update-setup.log",
         "INSTALL_INFO": tmp_path / "share" / "install.json",
+        "SETTINGS_FILE": st / "settings.json", "DEFAULT_OUT_DIR": tmp_path / "Downloads" / "Grabbed",
     }.items():
         monkeypatch.setattr(gh, name, value)
     return st
@@ -864,3 +865,109 @@ def test_linux_update_unpacks_over_the_folder_and_reruns_install_sh(github, monk
     assert (src / "extension" / "content.js").read_text() == "new content"
     assert (src / "install.sh").read_text().startswith("#!/bin/sh")
     assert ran == [(["bash", str(src / "install.sh")], src)]
+
+
+# ---------- the download folder ----------
+
+@pytest.fixture
+def no_env_out_dir(monkeypatch):
+    monkeypatch.delenv("GRAB_OUT_DIR", raising=False)
+
+
+def test_out_dir_default(no_env_out_dir):
+    assert gh.resolve_out_dir() == (gh.DEFAULT_OUT_DIR, "default")
+
+
+def test_out_dir_chosen(no_env_out_dir, tmp_path):
+    chosen = tmp_path / "Videos"
+    chosen.mkdir()
+    assert gh.cmd_set_out_dir({"path": str(chosen)}) == {"ok": True, "outDir": str(chosen)}
+    assert gh.resolve_out_dir() == (chosen, "custom")
+
+
+def test_out_dir_falls_back_when_the_folder_is_gone(no_env_out_dir, tmp_path):
+    chosen = tmp_path / "USB"
+    chosen.mkdir()
+    gh.cmd_set_out_dir({"path": str(chosen)})
+    chosen.rmdir()  # the drive was unplugged
+    assert gh.resolve_out_dir() == (gh.DEFAULT_OUT_DIR, "missing")
+    assert gh.read_settings()["out_dir"] == str(chosen)  # remembered, used again when it's back
+    chosen.mkdir()
+    assert gh.resolve_out_dir() == (chosen, "custom")
+
+
+def test_out_dir_env_wins(monkeypatch, tmp_path):
+    gh.save_out_dir(str(tmp_path))
+    monkeypatch.setenv("GRAB_OUT_DIR", str(tmp_path / "from-env"))
+    assert gh.resolve_out_dir() == (tmp_path / "from-env", "env")
+
+
+def test_out_dir_reset(no_env_out_dir, tmp_path):
+    gh.cmd_set_out_dir({"path": str(tmp_path)})
+    assert gh.cmd_set_out_dir({"path": None})["ok"]
+    assert "out_dir" not in gh.read_settings() and gh.resolve_out_dir()[1] == "default"
+
+
+@pytest.mark.parametrize("path,error", [
+    ("relative/folder", "full path"),
+    ("", "isn't a folder"),
+    (5, "isn't a folder"),
+    ("C:\\a\0b" if os.name == "nt" else "/a\0b", "isn't a folder"),
+])
+def test_set_out_dir_refuses(no_env_out_dir, path, error):
+    r = gh.cmd_set_out_dir({"path": path})
+    assert not r["ok"] and error in r["error"]
+    assert "out_dir" not in gh.read_settings()
+
+
+def test_set_out_dir_refuses_a_missing_folder(no_env_out_dir, tmp_path):
+    r = gh.cmd_set_out_dir({"path": str(tmp_path / "nope")})
+    assert not r["ok"] and "doesn't exist" in r["error"]
+
+
+def test_set_out_dir_refuses_a_file(no_env_out_dir, tmp_path):
+    f = tmp_path / "a-file.txt"
+    f.write_text("x")
+    assert not gh.cmd_set_out_dir({"path": str(f)})["ok"]
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), reason="POSIX permissions")
+def test_set_out_dir_refuses_a_read_only_folder(no_env_out_dir, tmp_path):
+    ro = tmp_path / "read-only"
+    ro.mkdir()
+    ro.chmod(0o555)
+    try:
+        r = gh.cmd_set_out_dir({"path": str(ro)})
+        assert not r["ok"] and "can't save" in r["error"]
+    finally:
+        ro.chmod(0o755)
+
+
+def test_pick_out_dir(no_env_out_dir, monkeypatch, tmp_path):
+    monkeypatch.setattr(gh, "pick_folder", lambda: str(tmp_path))
+    assert gh.cmd_pick_out_dir({}) == {"ok": True, "outDir": str(tmp_path)}
+    assert gh.read_settings()["out_dir"] == str(tmp_path)  # saved by the helper itself
+    monkeypatch.setattr(gh, "pick_folder", lambda: "")
+    assert gh.cmd_pick_out_dir({})["cancelled"] is True
+    assert gh.read_settings()["out_dir"] == str(tmp_path)  # cancelling keeps the choice
+    monkeypatch.setattr(gh, "pick_folder", lambda: None)
+    r = gh.cmd_pick_out_dir({})
+    assert not r["ok"] and "type the folder" in r["error"]
+
+
+def test_ping_reports_the_folder(monkeypatch):
+    monkeypatch.setattr(gh, "which", lambda name: None)
+    monkeypatch.setattr(gh, "OUT_DIR_SOURCE", "missing")
+    gh.save_out_dir("/gone/drive")
+    r = gh.cmd_ping({})
+    assert r["outDirSource"] == "missing" and r["outDirChosen"] == str(Path("/gone/drive"))
+
+
+def test_start_file_with_a_chosen_name(no_spawn):
+    r = gh.cmd_start({"kind": "file", "url": "https://img.example/x?w=1", "out": "../../evil/photo:big.jpg"})
+    job = json.loads(gh.job_path(r["id"]).read_text(encoding="utf-8"))
+    # a name, never a path: no separators, no leading dot, the extension kept
+    assert job["out"] == "_.._evil_photo_big.jpg"
+    assert not any(c in job["out"] for c in "/\\:") and not job["out"].startswith(".")
+    r = gh.cmd_start({"kind": "video", "url": "https://v.example/x", "out": "ignored.mp4"})
+    assert "out" not in json.loads(gh.job_path(r["id"]).read_text(encoding="utf-8"))

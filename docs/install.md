@@ -189,7 +189,10 @@ reload your tabs. Firefox doesn't show an extension ID; it uses
 | See progress, pause, resume, cancel | Click the Grab icon in the toolbar |
 
 - Files go to **Downloads/Grabbed**. You get a notification when each one
-  finishes.
+  finishes. To use another folder: **Settings → Save downloads to**, then
+  **Choose…** (or type the folder and press **Save**). Videos, files,
+  torrents and full-size images all go there; if the folder isn't there
+  (an unplugged drive), Grab uses Downloads/Grabbed until it's back.
 - Downloads keep going if you close the browser. **Pause** keeps what's already
   downloaded, and **Resume** carries on from there, even after a restart.
 - **Video on a site Grab doesn't know?** Play it for a few seconds, then click

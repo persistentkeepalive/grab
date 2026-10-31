@@ -183,10 +183,10 @@ def helper_cmd():
     return [str(Path(os.environ["LOCALAPPDATA"]) / "Grab" / "grab_host.bat")]
 
 
-def nm(msg):
+def nm(msg, env=None):
     data = json.dumps(msg).encode()
     p = subprocess.run(helper_cmd() + [ORIGIN], input=struct.pack("=I", len(data)) + data,
-                       capture_output=True, timeout=30)
+                       capture_output=True, timeout=30, env=env)
     out = p.stdout
     assert len(out) >= 4, f"no answer: {p.stderr.decode(errors='replace')[:500]}"
     return json.loads(out[4:4 + struct.unpack("=I", out[:4])[0]])
@@ -279,6 +279,22 @@ def main():
     r = nm({**stream, "headers": {**PLAYER, "Origin": "https://player.example\r\nX-Evil: 1"}})
     j = wait(r["id"], {"done", "error"}, timeout=120)
     check("Origin" not in (j.get("headers") or {}) and j["status"] == "error", f"header with a line break dropped ({j.get('headers')})")
+
+    # 4b2. a download folder chosen in Settings (without GRAB_OUT_DIR, which
+    # would win over it)
+    chosen = Path(tempfile.mkdtemp(prefix="grab-chosen-"))
+    plain = {k: v for k, v in os.environ.items() if k != "GRAB_OUT_DIR"}
+    check(nm({"cmd": "set_out_dir", "path": str(chosen)}, plain).get("ok"), "a download folder can be chosen")
+    ping = nm({"cmd": "ping"}, plain)
+    check(ping.get("outDirSource") == "custom" and Path(ping.get("outDir", "")) == chosen, f"the helper uses it: {ping.get('outDir')}")
+    r = nm({"cmd": "start", "kind": "file", "url": base + "/small.bin", "page": base + "/", "out": "chosen-name.bin"}, plain)
+    j = wait(r["id"], {"done", "error"})
+    check(j["status"] == "done" and Path(j.get("file") or "").parent == chosen and Path(j["file"]).name == "chosen-name.bin"
+          and same_file(j["file"], SMALL), f"the download lands there, under its chosen name ({j.get('file')})")
+    check(not nm({"cmd": "set_out_dir", "path": str(chosen / "missing")}, plain).get("ok"), "a folder that doesn't exist is refused")
+    check(nm({"cmd": "set_out_dir", "path": None}, plain).get("ok")
+          and nm({"cmd": "ping"}, plain).get("outDirSource") == "default", "back to the default folder")
+    shutil.rmtree(chosen, ignore_errors=True)
 
     # 4c. a video a site serves through a script: yt-dlp refuses the .php
     # name, the server says video/mp4, so Grab downloads it directly
