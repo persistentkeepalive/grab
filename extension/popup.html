@@ -48,6 +48,17 @@
   .panel[hidden] { display: none; }
 
   #jobs { max-height: 360px; overflow-y: auto; }
+  #media { margin: 8px 12px 4px; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+  #media[hidden] { display: none; }
+  .media-head { display: flex; gap: 8px; align-items: baseline; padding: 6px 10px; background: var(--raised); border-bottom: 1px solid var(--line); font-weight: 600; font-size: 12px; }
+  .media-head span:last-child { font-weight: 400; color: var(--muted); }
+  #mediaList { max-height: 150px; overflow-y: auto; }
+  .media-item { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+  .media-item:last-child { border-bottom: 0; }
+  .media-item .what { flex: 1; min-width: 0; }
+  .media-item .label { font-size: 12.5px; }
+  .media-item .name { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .media-item button { padding: 2px 9px; font-size: 12px; flex: none; }
   .empty { padding: 24px 16px; color: var(--muted); text-align: center; }
   .job { padding: 10px 12px; border-bottom: 1px solid var(--line); }
   .job:last-child { border-bottom: 0; }
@@ -113,6 +124,10 @@
   </div>
 
   <div class="panel" id="panel-downloads" role="tabpanel" aria-labelledby="tab-downloads">
+    <div id="media" hidden>
+      <div class="media-head"><span>On this tab</span><span id="mediaHint">what it played: audio, videos, streams</span></div>
+      <div id="mediaList"></div>
+    </div>
     <div id="jobs"></div>
   </div>
 

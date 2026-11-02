@@ -62,6 +62,10 @@ middle of a download and checks that Retry finishes it.
 **Browser-side tests** (CI runs them in headless Chrome; open them in a
 browser to see the PASS/FAIL lines):
 - `tests/torrent-scan.html`: the torrent scanner on sample markup.
+- `tests/media-detect.html`: the real `background.js` fed the network events
+  a chat page produces: voice messages listed, sound effects and tiny
+  sounds left out, downloading from the popup's list with the player's
+  headers, and right-click on audio.
 - `tests/update-notice.html`: the real `background.js` with stand-ins for
   the extension APIs: the update dot, one notification per version, the
   notification opening the popup, and the setting turning it all off.

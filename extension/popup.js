@@ -135,7 +135,8 @@ async function refresh() {
 // take longer than a second on a slow machine
 async function poll() {
   try {
-    await refresh();
+    // what the tab plays while the popup is open shows up too
+    await Promise.all([refresh(), loadTabMedia().catch(() => {})]);
   } finally {
     setTimeout(poll, 1000);
   }
@@ -405,6 +406,55 @@ async function checkSiteAccess() {
       notice('Done. Reload the tabs you had open.');
     }
   };
+}
+
+// ---------- media this tab played (voice messages in chats, ...) ----------
+
+let mediaTab = null;
+let mediaShown = '';
+
+// a short name for a stream's address: its file name, else its host
+function mediaName(url) {
+  try {
+    const u = new URL(url);
+    const file = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '');
+    return file.length > 2 ? file : u.hostname;
+  } catch { return url; }
+}
+
+async function loadTabMedia() {
+  if (mediaTab == null) {
+    const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+    if (!tab || !/^https?:/.test(tab.url || '')) return;
+    mediaTab = tab.id;
+  }
+  let list = [];
+  try { list = (await ext.runtime.sendMessage({ cmd: 'tabMedia', tabId: mediaTab })) || []; } catch { /* none */ }
+  const sig = list.map((m) => m.url + m.label).join('\n');
+  if (sig === mediaShown) return;  // unchanged: leave the buttons alone
+  mediaShown = sig;
+  $('media').hidden = !list.length;
+  $('mediaList').replaceChildren(...list.slice(0, 12).map((m) => {
+    const row = el('div', 'media-item');
+    const what = el('div', 'what');
+    what.append(el('div', 'label', m.label), el('div', 'name', mediaName(m.url)));
+    what.title = m.url;
+    const b = el('button', '', 'Download');
+    b.disabled = m.drm;
+    b.onclick = async () => {
+      b.disabled = true;
+      const res = await ext.runtime.sendMessage({ cmd: 'grabTabMedia', tabId: mediaTab, url: m.url });
+      if (res && res.ok) {
+        b.textContent = 'Added ✓';
+        refresh();
+      } else {
+        b.disabled = false;
+        notice((res && res.error) || 'Couldn\'t start that download.');
+      }
+    };
+    row.append(what, b);
+    return row;
+  }));
 }
 
 // ---------- the download folder ----------

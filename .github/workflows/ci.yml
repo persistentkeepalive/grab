@@ -102,6 +102,12 @@ jobs:
             --dump-dom "file://$PWD/tests/torrent-scan.html" > dom.html
           sed -n '/<pre id="out">/,/<\/pre>/p' dom.html | sed 's/<[^>]*>//g'
           grep -q '<title>PASS</title>' dom.html
+      - name: Audio and other media a page plays
+        run: |
+          google-chrome --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files \
+            --virtual-time-budget=10000 --dump-dom "file://$PWD/tests/media-detect.html" > dom.html
+          sed -n '/<pre id="out">/,/<\/pre>/p' dom.html | sed 's/<[^>]*>//g'
+          grep -q '<title>PASS</title>' dom.html
       - name: Update dot and notification
         run: |
           google-chrome --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files \

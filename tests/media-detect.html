@@ -1,0 +1,113 @@
+<!doctype html>
+<!-- Test page for detecting audio a page plays (extension/background.js):
+     it loads the real background script with stand-ins for the extension
+     APIs, feeds it the network events a chat page produces, and prints
+     PASS/FAIL lines. The page title becomes PASS or FAIL. -->
+<html>
+<head><meta charset="utf-8"><title>media-detect test</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+  const state = { native: [], notes: [] };
+  const listeners = {};
+  const fire = (name, ...args) => (listeners[name] || []).map((fn) => fn(...args));
+  const event = (name) => ({ addListener: (fn) => (listeners[name] = listeners[name] || []).push(fn), removeListener() {}, hasListener: () => false });
+  const ns = (prefix, own = {}) => new Proxy(own, {
+    get: (t, k) => (k in t ? t[k] : (t[k] = typeof k === 'string' && k.startsWith('on') ? event(`${prefix}.${k}`) : () => undefined)),
+  });
+  const store = () => {
+    const data = {};
+    return {
+      get: async (key) => (typeof key === 'string' ? { [key]: data[key] } : { ...data }),
+      set: async (obj) => { Object.assign(data, obj); },
+      remove: async (k) => { delete data[k]; },
+    };
+  };
+  const TAB = { id: 7, url: 'https://chat.example/c/42', title: 'Chat with Sam' };
+  globalThis.chrome = {
+    runtime: ns('runtime', {
+      getURL: (p) => `chrome-extension://test/${p}`,
+      getManifest: () => ({ version: '0.4.2' }),
+      getPlatformInfo: async () => ({ os: 'win' }),
+      sendNativeMessage: async (host, msg) => { state.native.push(msg); return { ok: true, id: 'abc' }; },
+    }),
+    storage: { local: store(), session: store(), onChanged: event('storage.onChanged') },
+    tabs: ns('tabs', { get: async (id) => (id === TAB.id ? TAB : Promise.reject(new Error('no tab'))) }),
+    action: ns('action'), alarms: ns('alarms'), cookies: ns('cookies'), downloads: ns('downloads'),
+    notifications: ns('notifications', { create: (id, o) => { state.notes.push(typeof id === 'object' ? id : o); } }),
+    contextMenus: ns('contextMenus', { removeAll: (cb) => cb && cb(), create() {} }),
+    webRequest: ns('webRequest'),
+  };
+</script>
+<script src="../extension/background.js"></script>
+<script>
+  const out = document.getElementById('out');
+  let failures = 0;
+  const check = (cond, what) => { out.textContent += `${cond ? 'PASS' : 'FAIL'} ${what}\n`; failures += !cond; };
+  const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+  let reqId = 0;
+
+  // one response, as the browser reports it: request headers, then response headers
+  async function play(url, { type = 'media', ctype, length, range, status = 200 } = {}) {
+    const requestId = String(++reqId);
+    fire('webRequest.onSendHeaders', { requestId, tabId: TAB.id, method: 'GET', requestHeaders: [
+      { name: 'Referer', value: 'https://chat.example/' }, { name: 'Origin', value: 'https://chat.example' },
+      { name: 'User-Agent', value: 'TestBrowser/1.0' }, { name: 'Cookie', value: 'secret=1' }] });
+    const responseHeaders = [{ name: 'Content-Type', value: ctype }];
+    if (length != null) responseHeaders.push({ name: 'Content-Length', value: String(length) });
+    if (range) responseHeaders.push({ name: 'Content-Range', value: range });
+    fire('webRequest.onHeadersReceived', { requestId, tabId: TAB.id, frameId: 0, method: 'GET', statusCode: status,
+      url, type, documentUrl: TAB.url, responseHeaders });
+    await tick();
+  }
+
+  // a message from the popup, as the background answers it
+  const ask = (msg, sender = {}) => new Promise((resolve) => fire('runtime.onMessage', msg, sender, resolve));
+
+  (async () => {
+    await play('https://media.chat.example/voice/a1b2.ogg', { ctype: 'audio/ogg; codecs=opus', length: 45000 });
+    await play('https://media.chat.example/sfx/ding.ogg', { type: 'xmlhttprequest', ctype: 'audio/ogg', length: 45000 });
+    await play('https://media.chat.example/sfx/pop.mp3', { ctype: 'audio/mpeg', length: 2000 });
+    await play('https://cdn.example/podcast.mp3', { ctype: 'audio/mpeg', length: 2, range: 'bytes 0-1/3000000', status: 206 });
+    await play('https://media.chat.example/voice/c3d4', { ctype: 'audio/webm' });  // no size given
+    await play('https://cdn.example/clip.mp4', { ctype: 'video/mp4', length: 5 * 1048576 });
+    await play('https://media.chat.example/voice/gone.ogg', { ctype: 'audio/ogg', length: 45000, status: 404 });
+
+    const list = await ask({ cmd: 'tabMedia', tabId: TAB.id });
+    const by = (part) => list.find((m) => m.url.includes(part));
+    check(by('a1b2') && by('a1b2').label === 'Audio · OGG · 44 KB' && by('a1b2').kind === 'audio',
+          `voice message played by an <audio>: listed (${by('a1b2') && by('a1b2').label})`);
+    check(!by('ding'), 'the same file loaded by a script (a sound effect): ignored');
+    check(!by('pop.mp3'), 'a 2 KB sound: ignored');
+    check(by('podcast') && by('podcast').label === 'Audio · MP3 · 2.9 MB', `range request: full size from Content-Range (${by('podcast') && by('podcast').label})`);
+    check(by('c3d4') && by('c3d4').label === 'Audio · WEBM', `no size given: still listed (${by('c3d4') && by('c3d4').label})`);
+    check(by('clip.mp4') && by('clip.mp4').kind === 'direct', 'video files: detected as before');
+    check(!by('gone'), 'an error response: ignored');
+    check(list.length === 4 && list[0].url.includes('clip.mp4'), `newest first, 4 in all (${list.map((m) => m.url.split('/').pop()).join(', ')})`);
+
+    const r = await ask({ cmd: 'grabTabMedia', tabId: TAB.id, url: by('a1b2').url });
+    const start = state.native.filter((m) => m.cmd === 'start').pop();
+    check(r && r.ok && start && start.url === by('a1b2').url && start.stream === true && start.title === 'Chat with Sam',
+          'Download from the list: started, named after the chat');
+    check(start && start.headers && start.headers['User-Agent'] === 'TestBrowser/1.0' && start.headers.Referer === 'https://chat.example/'
+          && !('Cookie' in start.headers), `with the player's headers, not its cookies (${JSON.stringify(start && start.headers)})`);
+    const gone = await ask({ cmd: 'grabTabMedia', tabId: TAB.id, url: 'https://elsewhere.example/x.mp3' });
+    check(gone && !gone.ok && /play it again/.test(gone.error), 'something not in the list: refused');
+
+    const before = state.native.length;
+    await Promise.all(fire('contextMenus.onClicked', { menuItemId: 'grab-audio', srcUrl: 'https://media.chat.example/voice/e5.mp3',
+      pageUrl: TAB.url, frameId: 0 }, TAB));
+    await tick();
+    const rc = state.native.slice(before).find((m) => m.cmd === 'start');
+    check(rc && rc.url === 'https://media.chat.example/voice/e5.mp3', 'right-click "Download this audio": its own file');
+    await Promise.all(fire('contextMenus.onClicked', { menuItemId: 'grab-audio', srcUrl: 'blob:https://chat.example/1',
+      pageUrl: TAB.url, frameId: 0 }, TAB));
+    await tick();
+    check(state.notes.some((n) => /Pick the audio/.test(n.title)), 'a blob player with several audios: asks to pick, no guessing');
+
+    out.textContent += `\n${failures} failure(s)\n`;
+    document.title = failures ? 'FAIL' : 'PASS';
+  })().catch((e) => { out.textContent += `FAIL ${e.stack}\n`; document.title = 'FAIL'; });
+</script>
+</body>
+</html>

@@ -32,7 +32,9 @@ ORIGIN = "chrome-extension://jhjfefgonnnilmhedbifpgogjdeceebj/"
 BIG = random.Random(1).randbytes(40 * 1024 * 1024)
 SMALL = random.Random(2).randbytes(2 * 1024 * 1024)
 FILES = {"/big.bin": BIG, "/small.bin": SMALL, "/clip.mp4": SMALL, "/slow.bin": BIG, "/guarded.mp4": SMALL,
-         "/script.mp4": SMALL}
+         "/script.mp4": SMALL,
+         # voice messages, as a chat serves them (the second without an extension)
+         "/voice/a1b2.ogg": SMALL[:300000], "/voice/c3d4": SMALL[300000:600000]}
 cookies_seen = []
 # a fake GitHub "latest release" for the update test: {"json": bytes, "files": {name: bytes}}
 RELEASE = {"json": b"{}", "files": {}}
@@ -151,7 +153,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
         else:
             self.send_response(200)
-        ctype = {".mp4": "video/mp4", ".torrent": "application/x-bittorrent"}.get(Path(self.path).suffix, "application/octet-stream")
+        ctype = {".mp4": "video/mp4", ".torrent": "application/x-bittorrent", ".ogg": "audio/ogg"}.get(
+            Path(self.path).suffix, "audio/webm" if self.path.startswith("/voice/") else "application/octet-stream")
         self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
@@ -279,6 +282,16 @@ def main():
     r = nm({**stream, "headers": {**PLAYER, "Origin": "https://player.example\r\nX-Evil: 1"}})
     j = wait(r["id"], {"done", "error"}, timeout=120)
     check("Origin" not in (j.get("headers") or {}) and j["status"] == "error", f"header with a line break dropped ({j.get('headers')})")
+
+    # 4a2. voice messages from a chat, downloaded as the popup's "On this tab"
+    # list does it (a detected stream, named after the chat)
+    for path, ext in (("/voice/a1b2.ogg", ".ogg"), ("/voice/c3d4", ".webm")):
+        r = nm({"cmd": "start", "kind": "video", "url": base + path, "page": base + "/c/42", "title": "Chat with Sam",
+                "quality": "best", "stream": True, "headers": {"Referer": base + "/", "User-Agent": "TestBrowser/1.0"}})
+        j = wait(r["id"], {"done", "error"}, timeout=120)
+        f = Path(j.get("file") or "")
+        check(j["status"] == "done" and f.name.startswith("Chat with Sam") and f.suffix == ext and same_file(f, FILES[path]),
+              f"voice message {path} saved as {f.name or '(nothing)'} ({j.get('error')})")
 
     # 4b2. a download folder chosen in Settings (without GRAB_OUT_DIR, which
     # would win over it)
