@@ -558,7 +558,14 @@ const MIN_DIRECT_BYTES = 2 * 1024 * 1024;
 // messages in chats, podcasts. Not fetch/XHR, which is how pages load their
 // sound effects. Small files count: a voice message can be a few KB.
 const AUDIO_TYPES = /^audio\/(mpeg|mp3|mp4|x-m4a|aac|ogg|opus|webm|wav|x-wav|wave|flac|x-flac)$/;
+// audio served under a video or generic type, told by its name: Instagram's
+// voice messages are ".../audioclip-<time>-<n>.mp4" as video/mp4
+const AUDIO_NAME = /(^|[/_-])(audioclip|audio|voice|ptt)[^/]*$|\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|weba)$/i;
+const AUDIO_LIKE_TYPES = /^(video\/(mp4|webm|ogg)|application\/octet-stream|binary\/octet-stream)?$/;
 const MIN_AUDIO_BYTES = 4 * 1024;
+// a media element fetches whole files (players' stream pieces come through
+// fetch/XHR), so short clips it plays count from this size
+const MIN_MEDIA_ELEMENT_VIDEO_BYTES = 256 * 1024;
 const AUDIO_NAMES = { mpeg: 'MP3', mp3: 'MP3', mp4: 'M4A', 'x-m4a': 'M4A', aac: 'AAC', ogg: 'OGG', opus: 'OPUS',
   webm: 'WEBM', wav: 'WAV', 'x-wav': 'WAV', wave: 'WAV', flac: 'FLAC', 'x-flac': 'FLAC' };
 
@@ -688,7 +695,10 @@ function fmtBytes(n) {
 function labelFor(s) {
   if (s.drm) return 'DRM-protected — can\'t download';
   if (s.kind === 'audio') {
-    return ['Audio', AUDIO_NAMES[s.mime.replace(/^audio\//, '')] || 'file', s.bytes && fmtBytes(s.bytes)].filter(Boolean).join(' · ');
+    // by the subtype, whatever the main type says (audio in an MP4 is M4A)
+    const sub = (s.mime.split('/')[1] || '').toLowerCase();
+    const ext = ((s.url.split(/[?#]/)[0].match(/\.(\w{2,4})$/) || [])[1] || '').toUpperCase();
+    return ['Audio', AUDIO_NAMES[sub] || ext || 'file', s.bytes && fmtBytes(s.bytes)].filter(Boolean).join(' · ');
   }
   const parts = [];
   if (s.height) parts.push(`${s.height}p`);
@@ -749,10 +759,14 @@ async function onHeaders(details) {
 
   const isPlaylist = PLAYLIST_TYPES.test(type) || (PLAYLIST_EXT.test(url) && !type.startsWith('text/html'));
   const bytes = totalBytes(details.responseHeaders);
-  const isDirect = !isPlaylist && /^video\/(mp4|webm|quicktime|x-matroska|ogg)$/.test(type) &&
-    !SEGMENT_EXT.test(url) && bytes >= MIN_DIRECT_BYTES;
-  const isAudio = !isPlaylist && details.type === 'media' && AUDIO_TYPES.test(type) &&
+  const fromMediaElement = details.type === 'media';
+  let path = '';
+  try { path = decodeURIComponent(new URL(url).pathname); } catch { /* keep '' */ }
+  const isAudio = !isPlaylist && fromMediaElement &&
+    (AUDIO_TYPES.test(type) || (AUDIO_LIKE_TYPES.test(type) && AUDIO_NAME.test(path))) &&
     (bytes === 0 || bytes >= MIN_AUDIO_BYTES);  // 0: the server didn't say
+  const isDirect = !isPlaylist && !isAudio && /^video\/(mp4|webm|quicktime|x-matroska|ogg)$/.test(type) &&
+    !SEGMENT_EXT.test(url) && bytes >= (fromMediaElement ? MIN_MEDIA_ELEMENT_VIDEO_BYTES : MIN_DIRECT_BYTES);
   if (!isPlaylist && !isDirect && !isAudio) return;
 
   let tab;
@@ -784,7 +798,9 @@ const SNIFF_FILTER = { urls: ['http://*/*', 'https://*/*'], types: ['xmlhttprequ
 // Firefox shows them anyway and doesn't know that option
 ext.webRequest.onSendHeaders.addListener(onSend, SNIFF_FILTER,
   IS_FIREFOX ? ['requestHeaders'] : ['requestHeaders', 'extraHeaders']);
-ext.webRequest.onHeadersReceived.addListener(
+// onResponseStarted, not onHeadersReceived: it fires for responses from the
+// browser's cache too (a voice message played a second time comes from there)
+ext.webRequest.onResponseStarted.addListener(
   (d) => { onHeaders(d).catch(() => {}); },
   SNIFF_FILTER,
   ['responseHeaders'],

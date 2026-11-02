@@ -48,16 +48,17 @@
   let reqId = 0;
 
   // one response, as the browser reports it: request headers, then response headers
-  async function play(url, { type = 'media', ctype, length, range, status = 200 } = {}) {
+  async function play(url, { type = 'media', ctype, length, range, status = 200, fromCache = false } = {}) {
     const requestId = String(++reqId);
-    fire('webRequest.onSendHeaders', { requestId, tabId: TAB.id, method: 'GET', requestHeaders: [
+    // a response from the browser's cache comes without a request being sent
+    if (!fromCache) fire('webRequest.onSendHeaders', { requestId, tabId: TAB.id, method: 'GET', requestHeaders: [
       { name: 'Referer', value: 'https://chat.example/' }, { name: 'Origin', value: 'https://chat.example' },
       { name: 'User-Agent', value: 'TestBrowser/1.0' }, { name: 'Cookie', value: 'secret=1' }] });
     const responseHeaders = [{ name: 'Content-Type', value: ctype }];
     if (length != null) responseHeaders.push({ name: 'Content-Length', value: String(length) });
     if (range) responseHeaders.push({ name: 'Content-Range', value: range });
-    fire('webRequest.onHeadersReceived', { requestId, tabId: TAB.id, frameId: 0, method: 'GET', statusCode: status,
-      url, type, documentUrl: TAB.url, responseHeaders });
+    fire('webRequest.onResponseStarted', { requestId, tabId: TAB.id, frameId: 0, method: 'GET', statusCode: status,
+      url, type, documentUrl: TAB.url, responseHeaders, fromCache });
     await tick();
   }
 
@@ -72,6 +73,14 @@
     await play('https://media.chat.example/voice/c3d4', { ctype: 'audio/webm' });  // no size given
     await play('https://cdn.example/clip.mp4', { ctype: 'video/mp4', length: 5 * 1048576 });
     await play('https://media.chat.example/voice/gone.ogg', { ctype: 'audio/ogg', length: 45000, status: 404 });
+    // Instagram's voice message, as it really comes (tokens made up): video/mp4,
+    // named audioclip-..., a range answer, and replayed from the browser's cache
+    const IG = 'https://cdn.fbsbx.com/v/t59.3654-21/1111_2222_3333_n.mp4/audioclip-1793642134000-3204.mp4?sdl=1&_nc_cat=106&oh=00_FAKE&oe=6AEEAAB6&dl=1';
+    await play(IG, { ctype: 'video/mp4', length: 26759, range: 'bytes 0-26758/26759', status: 206, fromCache: true });
+    // what the relaxed rules must still leave out
+    await play('https://cdn.example/loop.mp4', { ctype: 'video/mp4', length: 100 * 1024 });          // a GIF-like loop
+    await play('https://cdn.example/audio-preview.mp4', { type: 'xmlhttprequest', ctype: 'video/mp4', length: 50000 });
+    await play('https://cdn.example/short.mp4', { ctype: 'video/mp4', length: 400 * 1024 });          // a short clip: kept
 
     const list = await ask({ cmd: 'tabMedia', tabId: TAB.id });
     const by = (part) => list.find((m) => m.url.includes(part));
@@ -83,7 +92,14 @@
     check(by('c3d4') && by('c3d4').label === 'Audio · WEBM', `no size given: still listed (${by('c3d4') && by('c3d4').label})`);
     check(by('clip.mp4') && by('clip.mp4').kind === 'direct', 'video files: detected as before');
     check(!by('gone'), 'an error response: ignored');
-    check(list.length === 4 && list[0].url.includes('clip.mp4'), `newest first, 4 in all (${list.map((m) => m.url.split('/').pop()).join(', ')})`);
+    check(by('audioclip-1793642134000') && by('audioclip-1793642134000').kind === 'audio'
+          && by('audioclip-1793642134000').label === 'Audio · M4A · 26 KB',
+          `Instagram voice message (video/mp4, from cache): listed as audio (${by('audioclip') && by('audioclip').label})`);
+    check(!by('loop.mp4'), 'a 100 KB video loop: ignored');
+    check(!by('audio-preview'), 'an audio-named file loaded by a script: ignored');
+    check(by('short.mp4') && by('short.mp4').kind === 'direct', 'a short clip a media element plays: listed as video');
+    check(list.length === 6 && list[0].url.includes('short.mp4'),
+          `newest first, 6 in all (${list.map((m) => m.url.split('?')[0].split('/').pop()).join(', ')})`);
 
     const r = await ask({ cmd: 'grabTabMedia', tabId: TAB.id, url: by('a1b2').url });
     const start = state.native.filter((m) => m.cmd === 'start').pop();
