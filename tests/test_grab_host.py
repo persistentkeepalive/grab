@@ -27,6 +27,7 @@ def state(tmp_path, monkeypatch):
         "STATE_DIR": st, "JOBS_DIR": st / "jobs", "COOKIES_DIR": st / "cookies", "LOG": st / "host.log",
         "IMPERSONATE_CHECK": st / "impersonate.json", "YTDLP_UPDATE_STAMP": st / "ytdlp-update",
         "YTDLP_UPDATE_LOCK": st / "ytdlp-updating", "OUT_DIR": tmp_path / "out",
+        "CLOUD_PATH": st / "cloud.json",
         "UPDATE_CHECK": st / "update-check.json", "UPDATE_STATUS": st / "update.json",
         "UPDATE_DIR": st / "updates", "UPDATE_LOG": st / "update-setup.log",
         "INSTALL_INFO": tmp_path / "share" / "install.json",
