@@ -149,7 +149,7 @@ async function checkHelper() {
   if (!res || !res.ok) {
     s.className = 'status bad';
     s.textContent = (res && res.error) || 'Helper not reachable';
-    return false;
+    return null;
   }
   const missing = [];
   if (!res.ytdlp) missing.push('yt-dlp');
@@ -169,7 +169,7 @@ async function checkHelper() {
     s.className = 'status';
     s.textContent = `Saving to ${res.outDir}`;
   }
-  return true;
+  return res;  // its ping answer (version...)
 }
 
 // ---------- settings ----------
@@ -184,6 +184,7 @@ async function loadSettings() {
     }
   }
   $('menu').checked = !!s.menu;
+  $('updates').checked = s.updates !== false;
   $('cookies').value = s.cookies || '';
   $('blocklist').value = (s.blocklist || []).join('\n');
 }
@@ -191,6 +192,7 @@ async function loadSettings() {
 function saveSettings() {
   const settings = {
     menu: $('menu').checked,
+    updates: $('updates').checked,
     cookies: $('cookies').value,
     blocklist: $('blocklist').value.split('\n').map((l) => l.trim()).filter(Boolean),
   };
@@ -200,6 +202,7 @@ function saveSettings() {
 // save on every keystroke: the popup can close at any moment, taking an
 // unsaved edit with it
 $('menu').onchange = saveSettings;
+$('updates').onchange = () => { saveSettings(); if ($('updates').checked) checkForUpdate(); else $('update').hidden = true; };
 $('cookies').onchange = saveSettings;
 $('blocklist').addEventListener('input', saveSettings);
 $('open').onclick = async () => {
@@ -498,12 +501,119 @@ async function checkSiteAccess() {
   };
 }
 
+// ---------- updating Grab ----------
+
+const IS_FIREFOX = ext.runtime.getURL('').startsWith('moz-extension:');
+const myVersion = ext.runtime.getManifest().version;
+
+// "0.4.10" > "0.4.9"
+function newer(a, b) {
+  const pa = String(a || '').split('.').map(Number);
+  const pb = String(b || '').split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
+}
+
+// The helper was updated (by the updater or a new Grab-Setup) and the
+// extension's files with it: reload once to run them. Once per version, so
+// an extension loaded from some other folder doesn't reload forever.
+function catchUp(helperVersion) {
+  if (IS_FIREFOX || !newer(helperVersion, myVersion)) return false;
+  let done = null;
+  try { done = localStorage.getItem('reloadedFor'); } catch { /* reload anyway */ }
+  if (done === helperVersion) return false;
+  try { localStorage.setItem('reloadedFor', helperVersion); } catch { /* fine */ }
+  ext.runtime.reload();
+  return true;
+}
+
+function showUpdate(text, { bad = false, notes = null, button = null } = {}) {
+  $('update').hidden = false;
+  $('updateText').textContent = text;
+  $('updateText').className = bad ? 'grow bad' : 'grow';
+  const link = $('updateNotes');
+  link.hidden = !notes;
+  link.onclick = (e) => { e.preventDefault(); if (notes) ext.tabs.create({ url: notes }); };
+  const go = $('updateGo');
+  go.hidden = !button;
+  if (button) {
+    go.textContent = button.text;
+    go.disabled = false;
+    go.onclick = button.onclick;
+  }
+}
+
+let updatePoll = null;
+function followUpdate(target) {
+  clearInterval(updatePoll);
+  // just the status: the setup reports "done" through it (Windows: read from
+  // its log), and fewer helper starts while it replaces the helper's files
+  updatePoll = setInterval(async () => {
+    const st = await native({ cmd: 'update_status' });
+    const s = st && st.status;
+    if (s && s.state === 'done') {
+      clearInterval(updatePoll);
+      if (IS_FIREFOX) {
+        showUpdate(`Grab ${target} is installed. Load the new extension-firefox (see the install guide).`);
+      } else {
+        showUpdate(`Grab ${target} is installed — restarting the extension…`);
+        setTimeout(() => ext.runtime.reload(), 800);
+      }
+    } else if (s && s.state === 'error') {
+      clearInterval(updatePoll);
+      showUpdate(s.error || 'The update failed.', { bad: true, button: { text: 'Try again', onclick: installUpdate } });
+    } else if (s && s.state === 'downloading') {
+      showUpdate(`Downloading Grab ${target}…${s.percent ? ` ${Math.round(s.percent)}%` : ''}`);
+    } else if (s && s.state === 'installing') {
+      showUpdate(`Installing Grab ${target}…`);
+    }
+  }, 1500);
+}
+
+async function installUpdate() {
+  $('updateGo').disabled = true;
+  const res = await native({ cmd: 'update_install' });
+  if (!res || !res.ok) {
+    showUpdate((res && res.error) || 'Couldn\'t start the update.', { bad: true, button: { text: 'Try again', onclick: installUpdate } });
+    return;
+  }
+  showUpdate(`Downloading Grab ${res.version}…`);
+  followUpdate(res.version);
+}
+
+async function checkForUpdate() {
+  if (!$('updates').checked) return;
+  const res = await native({ cmd: 'update_check' });
+  if (!res || !res.ok) return;
+  const s = res.status;
+  if (s && (s.state === 'downloading' || s.state === 'installing') && Date.now() / 1000 - (s.at || 0) < 600) {
+    showUpdate(`Updating to Grab ${s.version}…`);
+    followUpdate(s.version);
+    return;
+  }
+  $('updateInfo').textContent = res.error
+    ? `Version ${myVersion}. Couldn't check for updates just now.`
+    : res.newer ? `Version ${myVersion}. Grab ${res.latest} is available.` : `Version ${myVersion} — up to date.`;
+  if (!res.newer) return;
+  const notes = typeof res.notes === 'string' && res.notes.startsWith('https://github.com/') ? res.notes : null;
+  showUpdate(`Grab ${res.latest} is available.`, {
+    notes,
+    button: res.auto
+      ? { text: 'Update', onclick: installUpdate }
+      // an install that can't update itself (install.cmd, a git checkout...)
+      : notes && { text: 'Download', onclick: () => ext.tabs.create({ url: notes }) },
+  });
+}
+
 (async () => {
   restoreFound();
   await loadSettings();
   checkSiteAccess();
-  if (await checkHelper()) {
+  const helper = await checkHelper();
+  if (helper && catchUp(helper.version)) return;
+  if (helper) {
     loadCloud();
     poll();
+    checkForUpdate();
   }
 })();

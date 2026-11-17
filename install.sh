@@ -77,6 +77,10 @@ mkdir -p "$DEST_DIR"
 install -m 755 "$SRC_DIR/host/grab_host.py" "$HOST_PATH"
 install -m 644 "$SRC_DIR/host/selftest.py" "$DEST_DIR/selftest.py"
 echo "helper    -> $HOST_PATH"
+# where this copy of Grab lives, so its in-app updater can unpack a new
+# release here (it leaves a git checkout alone: that's `git pull`)
+python3 -c 'import json, sys; json.dump({"source": sys.argv[1]}, open(sys.argv[2], "w"))' \
+  "$SRC_DIR" "$DEST_DIR/install.json"
 python3 "$SRC_DIR/firefox/make_firefox.py" "$SRC_DIR/extension" "$DEST_DIR/extension-firefox"
 
 chromium_manifest=$(cat <<EOF

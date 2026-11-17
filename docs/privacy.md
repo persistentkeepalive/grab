@@ -43,6 +43,11 @@ small updates:
 - **GitHub, once a day:**
   - the public tracker list, from `raw.githubusercontent.com/ngosang/trackerslist`
   - on Windows, the bundled yt-dlp checks GitHub for an update, as sites change often
+- **GitHub, about every 6 hours:** Grab asks `api.github.com` for the latest
+  release of Grab, to offer an update (a dot on its icon, one notification
+  per new version, a bar in the popup). Only the request itself is sent
+  (with Grab's version in its User-Agent). New versions are downloaded only
+  when you press **Update**. **Settings → Check for updates** turns this off.
 
 Nothing about you or your downloads is sent anywhere else.
 
