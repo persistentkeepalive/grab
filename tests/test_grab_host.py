@@ -27,6 +27,7 @@ def state(tmp_path, monkeypatch):
         "STATE_DIR": st, "JOBS_DIR": st / "jobs", "COOKIES_DIR": st / "cookies", "LOG": st / "host.log",
         "IMPERSONATE_CHECK": st / "impersonate.json", "YTDLP_UPDATE_STAMP": st / "ytdlp-update",
         "YTDLP_UPDATE_LOCK": st / "ytdlp-updating", "OUT_DIR": tmp_path / "out",
+        "CLOUD_PATH": st / "cloud.json",
     }.items():
         monkeypatch.setattr(gh, name, value)
     return st

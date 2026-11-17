@@ -21,7 +21,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 # the release this helper belongs to; matches extension/manifest.json (a unit
 # test checks), so the popup can tell when one was updated without the other
@@ -201,10 +201,11 @@ def write_cookie_file(job_id, jar):
 
 
 def remove_cookie_file(job_id):
-    try:
-        cookie_path(job_id).unlink(missing_ok=True)
-    except (OSError, ValueError):
-        pass
+    for path in (cookie_path, cloud_spec_path):  # the spec: left by a hard-killed fetch
+        try:
+            path(job_id).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
 
 
 def read_job(path):
@@ -291,7 +292,12 @@ def worker_python():
 
 
 def spawn_worker(job):
-    args = [worker_python(), os.path.abspath(__file__), "--worker", str(job_path(job["id"]))]
+    spawn_detached(["--worker", str(job_path(job["id"]))])
+
+
+def spawn_detached(extra):
+    """This script again, in the background, outliving the browser's helper."""
+    args = [worker_python(), os.path.abspath(__file__)] + extra
     common = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     if not WINDOWS:
         subprocess.Popen(args, start_new_session=True, **common)
@@ -432,6 +438,8 @@ def cmd_start(msg):
         "cookies": cookies,
         "stream": bool(msg.get("stream")),
         "headers": stream_headers(msg.get("headers")) if kind == "video" else {},
+        # torrents only: the cloud service that downloads it first, if one is set up
+        "cloud": cloud_for(kind, url),
         "status": "queued",
         "percent": None,
         "speed": "",
@@ -487,7 +495,9 @@ def cmd_cancel(msg):
     if worker_alive(job):
         request_stop(job, "cancel")
     else:
-        # paused (no worker running): just mark it
+        # paused (no worker running): just mark it, and free the cloud's copy
+        forget_later([job])
+        job["cloud_ref"], job["cloud_added"] = None, False
         job["status"] = "cancelled"
         job["ended"] = time.time()
         write_job(job, final=True)
@@ -534,14 +544,16 @@ def cmd_resume(msg):
 
 def cmd_clear(_msg):
     """Forget finished jobs. Only the job records go; downloaded files stay."""
-    n = 0
+    n, gone = 0, []
     if JOBS_DIR.is_dir():
         for p in JOBS_DIR.glob("*.json"):
             job = read_job(p)
             if job and job.get("status") in FINISHED:
+                gone.append(job)  # a failed fetch kept its cloud copy for Retry
                 p.unlink(missing_ok=True)
                 remove_cookie_file(job["id"])
                 n += 1
+    forget_later(gone)
     return {"ok": True, "cleared": n}
 
 
@@ -961,6 +973,807 @@ def aria2_cmd(job):
     return cmd + [job["url"]]
 
 
+# ---------- cloud torrents ----------
+#
+# A magnet can go to a cloud service (TorBox) or to the user's own rqbit
+# server instead of the swarm. That downloads it on a well-connected machine
+# (often at once: popular torrents are already in TorBox's cache), and Grab
+# then fetches the finished files over HTTPS with aria2, like any other link.
+# If the cloud refuses the torrent or makes no progress, the job falls back to
+# the normal peer-to-peer download. Magnets only: a .torrent file may come
+# from a private tracker, which bans accounts whose torrents end up elsewhere.
+#
+# The settings, API key and password included, live in cloud.json, readable
+# by this user only. The extension can set them but never reads them back.
+
+CLOUD_PATH = STATE_DIR / "cloud.json"
+CLOUD_PROVIDERS = ("torbox", "rqbit")
+CLOUD_POLL = 4         # seconds between status checks
+CLOUD_STALL = 600      # no progress in the cloud for this long: peer-to-peer instead
+CLOUD_UNREACHABLE = 120  # status checks failing for this long: peer-to-peer instead
+TORBOX_API = "https://api.torbox.app/v1/api"
+
+
+class CloudError(Exception):
+    """The cloud refused or failed; the message is shown to the user."""
+
+
+def read_cloud():
+    try:
+        with open(CLOUD_PATH, encoding="utf-8") as f:
+            c = json.load(f)
+        return c if isinstance(c, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_cloud(c):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CLOUD_PATH.with_suffix(f".{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(c, f)
+    for _ in range(40):
+        try:
+            os.replace(tmp, CLOUD_PATH)
+            return
+        except PermissionError:  # Windows: a worker is reading it right now
+            time.sleep(0.05)
+    tmp.unlink(missing_ok=True)
+    raise OSError("couldn't save the cloud settings (file in use)")
+
+
+def cloud_public(c):
+    """The settings the popup may see: never the API key or the password."""
+    return {"provider": c.get("provider") or "", "rqbit_url": c.get("rqbit_url") or "",
+            "rqbit_user": c.get("rqbit_user") or "",
+            "torbox_key_set": bool(c.get("torbox_key")), "rqbit_pass_set": bool(c.get("rqbit_pass"))}
+
+
+def cloud_value(v):
+    return isinstance(v, str) and len(v) <= 1024 and not any(ord(ch) < 32 for ch in v)
+
+
+def cmd_cloud(msg):
+    action = msg.get("action")
+    c = read_cloud()
+    if action == "get":
+        return dict(cloud_public(c), ok=True)
+    if action == "set":
+        new = dict(c)
+        provider = msg.get("provider", c.get("provider") or "")
+        if provider not in ("",) + CLOUD_PROVIDERS:
+            return {"ok": False, "error": "unknown cloud service"}
+        new["provider"] = provider
+        # a field left out (or null) keeps what's saved; "" clears it
+        for k in ("torbox_key", "rqbit_url", "rqbit_user", "rqbit_pass"):
+            if msg.get(k) is None:
+                continue
+            if not cloud_value(msg[k]):
+                return {"ok": False, "error": f"{k.replace('_', ' ')}: too long or has control characters"}
+            # a password may start or end with a space; nothing else may
+            new[k] = msg[k] if k == "rqbit_pass" else msg[k].strip()
+        new["rqbit_url"] = (new.get("rqbit_url") or "").rstrip("/")
+        if new["rqbit_url"] and not (valid_url(new["rqbit_url"]) and urlsplit(new["rqbit_url"]).hostname):
+            return {"ok": False, "error": "the server address must start with https:// (or http://)"}
+        if ":" in (new.get("rqbit_user") or ""):
+            return {"ok": False, "error": "the username can't contain a colon"}
+        write_cloud(new)
+        return dict(cloud_public(new), ok=True)
+    if action == "test":
+        client = cloud_client(c)
+        if not client:
+            return {"ok": False, "error": "Choose a service and fill in its details first."}
+        try:
+            client.check()
+        except CloudError as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "info": f"Connected to {client.name}."}
+    return {"ok": False, "error": "unknown cloud action"}
+
+
+COMMANDS["cloud"] = cmd_cloud
+
+
+def http_json(method, url, headers=None, data=None, timeout=20):
+    """(status, parsed JSON or None, raw body). Raises CloudError when the
+    server can't be reached at all."""
+    import http.client
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+    if method == "POST" and data is None:
+        data = b""  # some proxies refuse a POST without a Content-Length
+    req = Request(url, data=data, method=method,
+                  headers=dict({"User-Agent": f"Grab/{VERSION}", "Accept": "application/json"}, **(headers or {})))
+    try:
+        with urlopen(req, timeout=timeout) as r:
+            status, body = r.status, r.read(8 * 1024 * 1024)
+    except HTTPError as e:
+        status = e.code
+        try:
+            body = e.read(64 * 1024)
+        except (OSError, http.client.HTTPException):
+            body = b""
+    except (URLError, OSError, ValueError, http.client.HTTPException) as e:
+        raise CloudError(f"couldn't reach {urlsplit(url).hostname} ({getattr(e, 'reason', e)})") from e
+    try:
+        parsed = json.loads(body.decode("utf-8", "replace")) if body.strip() else None
+    except ValueError:
+        parsed = None
+    return status, parsed, body
+
+
+def multipart(fields):
+    boundary = "grab" + uuid.uuid4().hex
+    body = "".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'
+                   for k, v in fields.items()) + f"--{boundary}--\r\n"
+    return body.encode("utf-8"), f"multipart/form-data; boundary={boundary}"
+
+
+def human_rate(bps):
+    try:
+        bps = float(bps)
+    except (TypeError, ValueError):
+        return ""
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if bps < 1024 or unit == "GiB":
+            return f"{bps:.0f}{unit}/s" if unit == "B" else f"{bps:.1f}{unit}/s"
+        bps /= 1024
+    return ""
+
+
+def human_eta(seconds):
+    try:
+        s = int(float(seconds))
+    except (TypeError, ValueError):
+        return ""
+    if s <= 0 or s > 30 * 86400:
+        return ""
+    h, rem = divmod(s, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}h{m:02d}m" if h else (f"{m}m{s:02d}s" if m else f"{s}s")
+
+
+class CloudGone(CloudError):
+    """The cloud has given up on this torrent: no point asking again."""
+
+
+def magnet_hash(magnet):
+    """The magnet's BitTorrent v1 info hash as 40 hex digits, or None."""
+    m = re.search(r"[?&]xt=urn:btih:([0-9a-z]+)", magnet or "", re.I)
+    h = m.group(1) if m else ""
+    if re.fullmatch(r"[0-9a-fA-F]{40}", h):
+        return h.lower()
+    if len(h) == 32:  # the older base32 form
+        import base64
+        try:
+            return base64.b32decode(h.upper()).hex()
+        except ValueError:
+            return None
+    return None
+
+
+def call_until_stopped(stop, fn, *args):
+    """fn(*args) in a thread, so a pause or cancel needn't wait for a slow
+    answer. (True, result) when it finished; (False, None) if stopped first."""
+    box = {}
+
+    def run():
+        try:
+            box["result"] = fn(*args)
+        except Exception as e:
+            box["error"] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    while t.is_alive():
+        if stop.paused or stop.cancelled:
+            return False, None
+        t.join(0.25)
+    if "error" in box:
+        raise box["error"]
+    return True, box.get("result")
+
+
+class TorBox:
+    """TorBox's API (api.torbox.app/v1/api), with the user's API key."""
+    name = "TorBox"
+
+    def __init__(self, key):
+        self.key = key
+
+    def ref_for(self, magnet):
+        return None  # TorBox's id comes back from the (quick) add
+
+    def find(self, magnet):
+        """The account's own copy of this torrent, if it has one already: used,
+        but left there afterwards (it isn't Grab's to remove)."""
+        h = magnet_hash(magnet)
+        if not h:
+            return None
+        page = 1000
+        for offset in range(0, 50 * page, page):
+            data = self.call("GET", "/torrents/mylist", {"bypass_cache": "true", "offset": offset, "limit": page})
+            data = data if isinstance(data, list) else []
+            for d in data:
+                if isinstance(d, dict) and str(d.get("hash") or "").lower() == h and d.get("id") is not None:
+                    return {"id": int(d["id"]), "ours": False}
+            if len(data) < page:
+                return None
+        return None
+
+    def call(self, method, path, query=None, form=None, body=None):
+        url = TORBOX_API + path + ("?" + urlencode(query) if query else "")
+        headers, data = {"Authorization": "Bearer " + self.key}, None
+        if form is not None:
+            data, headers["Content-Type"] = multipart(form)
+        elif body is not None:
+            data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+        status, j, _ = http_json(method, url, headers, data)
+        j = j if isinstance(j, dict) else {}
+        if status == 401:
+            raise CloudError("TorBox didn't accept the API key. Check it in Grab's Settings.")
+        if status >= 400 or not j.get("success"):
+            detail = str(j.get("detail") or j.get("error") or f"HTTP {status}")[:300]
+            if status == 404 or re.search(r"not.?found|doesn.?t exist|does not exist|no such", detail, re.I):
+                raise CloudGone(f"TorBox: {detail}")
+            raise CloudError(f"TorBox: {detail}")
+        return j.get("data")
+
+    def check(self):
+        self.call("GET", "/user/me")
+
+    def add(self, magnet):
+        data = self.call("POST", "/torrents/createtorrent", form={"magnet": magnet, "allow_zip": "false"})
+        data = data if isinstance(data, dict) else {}
+        if data.get("torrent_id") is not None:
+            return {"id": int(data["torrent_id"])}
+        if data.get("queued_id") is not None:
+            # every download slot of the plan is busy; don't leave it waiting there
+            try:
+                self.call("POST", "/queued/controlqueued",
+                          body={"queued_id": int(data["queued_id"]), "operation": "delete"})
+            except CloudError:
+                pass
+            raise CloudError("TorBox: all your download slots are busy")
+        raise CloudError("TorBox didn't say which torrent it added")
+
+    def _item(self, ref):
+        data = self.call("GET", "/torrents/mylist", {"id": ref["id"], "bypass_cache": "true"})
+        if isinstance(data, list):
+            data = next((d for d in data if isinstance(d, dict) and d.get("id") == ref["id"]), None)
+        if not isinstance(data, dict):
+            raise CloudGone("TorBox no longer has this torrent")
+        return data
+
+    def status(self, ref):
+        d = self._item(ref)
+        try:
+            p = float(d.get("progress") or 0)
+        except (TypeError, ValueError):
+            p = 0.0
+        state = str(d.get("download_state") or "")
+        if re.search(r"error|fail", state, re.I):
+            raise CloudGone(f"TorBox: {state}")
+        return {"percent": min(p * 100 if p <= 1 else p, 100.0),
+                "done": bool(d.get("download_finished") and d.get("download_present")),
+                "speed": human_rate(d.get("download_speed")), "eta": human_eta(d.get("eta")),
+                "state": state, "name": d.get("name") or ""}
+
+    def files(self, ref):
+        d = self._item(ref)
+        files = [(int(f["id"]), str(f.get("name") or f.get("short_name") or ""), int(f.get("size") or 0))
+                 for f in d.get("files") or [] if isinstance(f, dict) and f.get("id") is not None]
+        return str(d.get("name") or ""), files
+
+    def link(self, ref, file_id):
+        # the key goes in the query string here: TorBox's own rule for this one call
+        url = self.call("GET", "/torrents/requestdl", {"token": self.key, "torrent_id": ref["id"],
+                                                       "file_id": file_id, "zip_link": "false"})
+        if not valid_url(url) or re.search(r"\s", url):
+            raise CloudError("TorBox didn't send a download link")
+        return url, {}
+
+    def delete(self, ref):
+        self.call("POST", "/torrents/controltorrent", body={"torrent_id": ref["id"], "operation": "delete"})
+
+
+class Rqbit:
+    """The user's own rqbit server (github.com/ikatson/rqbit), its HTTP API."""
+    name = "your server"
+
+    def __init__(self, url, user, password):
+        self.base = url.rstrip("/")
+        self.auth = {}
+        if user or password:
+            import base64
+            token = base64.b64encode(f"{user}:{password}".encode()).decode()
+            self.auth = {"Authorization": "Basic " + token}
+
+    def call(self, method, path, data=None, ctype=None, timeout=20):
+        headers = dict(self.auth)
+        if ctype:
+            headers["Content-Type"] = ctype
+        status, j, body = http_json(method, self.base + path, headers, data, timeout)
+        if status == 401:
+            raise CloudError("Your server didn't accept the username or password.")
+        if status == 404:
+            raise CloudGone("your server no longer has this torrent")
+        if status >= 400:
+            text = (j.get("human_readable") if isinstance(j, dict) else None) or \
+                body.decode("utf-8", "replace").strip()
+            raise CloudError(f"your server: HTTP {status} {str(text)[:300]}".strip())
+        return j
+
+    def check(self):
+        try:
+            ok = isinstance(self.call("GET", "/torrents"), dict)
+        except CloudGone:
+            ok = False
+        if not ok:
+            raise CloudError("That address answers, but it isn't an rqbit server. Check the address.")
+
+    def find(self, magnet):
+        ref = self.ref_for(magnet)
+        if not ref:
+            return None
+        try:
+            self.call("GET", f"/torrents/{ref['id']}")
+        except CloudGone:
+            return None
+        return dict(ref, ours=False)
+
+    def ref_for(self, magnet):
+        """rqbit takes the info hash in place of its own id: known before the
+        (slow) add answers, and the same after a restart of the server."""
+        h = magnet_hash(magnet)
+        return {"id": h} if h else None
+
+    def add(self, magnet):
+        # rqbit answers only once it has the torrent's metadata from peers,
+        # which can take minutes; it gives up after timeout_ms
+        j = self.call("POST", f"/torrents?overwrite=true&timeout_ms={CLOUD_STALL * 1000}",
+                      magnet.encode(), "text/plain", timeout=CLOUD_STALL + 60)
+        if not isinstance(j, dict) or j.get("id") is None:
+            raise CloudError("your server didn't say which torrent it added")
+        return self.ref_for(magnet) or {"id": int(j["id"])}
+
+    def status(self, ref):
+        s = self.call("GET", f"/torrents/{ref['id']}/stats/v1")
+        if not isinstance(s, dict):
+            raise CloudError("your server sent no status")
+        if s.get("state") == "error":
+            raise CloudGone(f"your server: {s.get('error') or 'error'}")
+        try:
+            pct = 100.0 * float(s.get("progress_bytes") or 0) / float(s.get("total_bytes") or 0)
+        except (TypeError, ValueError, ZeroDivisionError):
+            pct = 0.0
+        live = s.get("live") if isinstance(s.get("live"), dict) else {}
+        speed = (live.get("download_speed") or {}).get("human_readable") or ""
+        eta = (live.get("time_remaining") or {}).get("human_readable") or ""
+        return {"percent": min(pct, 100.0), "done": bool(s.get("finished")), "speed": str(speed),
+                "eta": str(eta), "state": str(s.get("state") or ""), "name": ""}
+
+    def files(self, ref):
+        d = self.call("GET", f"/torrents/{ref['id']}")
+        d = d.get("details", d) if isinstance(d, dict) else {}
+        out = []
+        for i, f in enumerate(d.get("files") or []):
+            if not isinstance(f, dict) or f.get("included") is False:
+                continue
+            parts = f.get("components") or [f.get("name") or f"file{i}"]
+            out.append((i, "/".join(str(p) for p in parts), int(f.get("length") or 0)))
+        return str(d.get("name") or ""), out
+
+    def link(self, ref, file_id):
+        return f"{self.base}/torrents/{ref['id']}/stream/{file_id}", self.auth
+
+    def delete(self, ref):
+        # removes it from the server, files included: Grab has them now
+        self.call("POST", f"/torrents/{ref['id']}/delete")
+
+
+def cloud_client(c, provider=None):
+    provider = provider or c.get("provider")
+    if provider == "torbox" and c.get("torbox_key"):
+        return TorBox(c["torbox_key"])
+    if provider == "rqbit" and c.get("rqbit_url"):
+        return Rqbit(c["rqbit_url"], c.get("rqbit_user") or "", c.get("rqbit_pass") or "")
+    return None
+
+
+def cloud_for(kind, url):
+    """The cloud service a new torrent job should use, or None for peer-to-peer."""
+    if kind != "torrent" or not url.lower().startswith("magnet:"):
+        return None
+    c = read_cloud()
+    return c["provider"] if cloud_client(c) else None
+
+
+def cloud_forget(job, client=None):
+    """Remove the job's torrent from the cloud, if Grab put it there. False
+    if the service couldn't be reached: the reference stays for another try."""
+    ref = job.get("cloud_ref")
+    if not ref:
+        return True
+    if ref.get("ours") is not False:
+        client = client or cloud_client(read_cloud(), ref.get("via") or job.get("cloud"))
+        if client:
+            try:
+                client.delete(ref)
+            except CloudGone:
+                pass  # not there any more: fine
+            except Exception as e:
+                log(f"job {job['id']}: couldn't remove it from {client.name}: {e}")
+                return False
+    job["cloud_ref"] = None
+    job["cloud_added"] = False
+    return True
+
+
+def forget_path(job_id):
+    """One queued removal from the cloud, for one job."""
+    return COOKIES_DIR / f"forget-{job_path(job_id).stem}-{uuid.uuid4().hex[:8]}.json"
+
+
+def forget_pending(job_id):
+    return any(COOKIES_DIR.glob(f"forget-{job_path(job_id).stem}-*.json"))
+
+
+def forget_later(jobs):
+    """Remove these jobs' torrents from the cloud in a background process, so
+    the popup doesn't wait for a slow or unreachable service. Each waits in
+    its own file until the service confirms; failures are tried again the
+    next time (Cancel, Clear)."""
+    jobs = [j for j in jobs if j.get("cloud_ref")]
+    COOKIES_DIR.mkdir(parents=True, exist_ok=True)
+    if not WINDOWS:
+        os.chmod(COOKIES_DIR, 0o700)
+    for j in jobs:
+        entry = {"id": j["id"], "cloud": j.get("cloud"), "cloud_ref": j["cloud_ref"],
+                 "queued": time.time(), "tries": 0}
+        fd = os.open(forget_path(j["id"]), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(entry, f)
+    if jobs or any(COOKIES_DIR.glob("forget-*.json")):
+        spawn_detached(["--forget-cloud"])
+
+
+def run_forget():
+    """The background half of forget_later(): every queued removal. Two of
+    these at once are harmless: removing a torrent twice finds it gone."""
+    for path in sorted(COOKIES_DIR.glob("forget-*.json")):
+        try:
+            job = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue  # being written, or taken by another run
+        if not (isinstance(job, dict) and isinstance(job.get("cloud_ref"), dict) and job.get("id")):
+            drop(path)
+            continue
+        if cloud_forget(job):
+            drop(path)
+            continue
+        # stays queued for the next try, but not for ever: a key that was
+        # changed, or a service that's gone, would keep it there otherwise
+        job["tries"] = int(job.get("tries") or 0) + 1
+        if job["tries"] >= FORGET_TRIES or time.time() - float(job.get("queued") or 0) > FORGET_DAYS * 86400:
+            log(f"job {job['id']}: gave up removing it from the cloud ({job['cloud_ref']}); remove it there by hand")
+            drop(path)
+            continue
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(job, f)
+            os.replace(tmp, path)
+        except OSError:
+            drop(tmp)
+    return 0
+
+
+FORGET_TRIES = 20
+FORGET_DAYS = 7
+
+
+def drop(path):
+    """Remove a file if it can be: on Windows another process may have it open."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+WINDOWS_RESERVED = re.compile(r"(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9\u00b9\u00b2\u00b3])(\..*)?$", re.I)
+
+
+def safe_part(name, fallback="file"):
+    """One file or folder name from a torrent, safe on Windows and Linux:
+    safe_name(), plus no reserved device names, and a long name keeps its
+    extension when shortened."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name or "").strip(" .")
+    if len(name) > 150:
+        stem, dot, ext = name.rpartition(".")
+        if dot and stem and 0 < len(ext) <= 8:
+            name = stem[:140].rstrip(" .") + "." + ext
+        else:
+            name = name[:150].rstrip(" .")
+    if WINDOWS_RESERVED.match(name):
+        name = "_" + name
+    return name or fallback
+
+
+def safe_relpath(path):
+    """A file path from a torrent, made safe to put under the downloads folder:
+    no absolute paths, no "..", every part a safe file name."""
+    parts = [p for p in re.split(r"[/\\]+", path or "") if p not in ("", ".", "..")]
+    return [safe_part(p) for p in parts]
+
+
+def cloud_targets(job, name, files):
+    """Where each cloud file goes: [(file id, directory, file name, size)].
+    One file goes straight into the downloads folder; several go into a
+    folder named after the torrent, chosen once so a resume finds it again."""
+    if len(files) == 1:
+        fid, path, size = files[0]
+        parts = safe_relpath(path) or [safe_part(name, "download")]
+        return [(fid, OUT_DIR, parts[-1], size)]
+    if not job.get("cloud_dir"):
+        base = safe_part(name or job.get("title"), "torrent")
+        folder, n = OUT_DIR / base, 2
+        while folder.exists():
+            folder, n = OUT_DIR / f"{base} ({n})", n + 1
+        job["cloud_dir"] = str(folder)
+    folder = Path(job["cloud_dir"])
+    rels = [safe_relpath(p) or [f"file{fid}"] for fid, p, _ in files]
+    # TorBox names files "Torrent name/file"; that folder is ours already
+    firsts = {r[0] for r in rels}
+    if len(firsts) == 1 and all(len(r) > 1 for r in rels):
+        rels = [r[1:] for r in rels]
+    return [(fid, folder.joinpath(*rel[:-1]), rel[-1], size)
+            for (fid, _, size), rel in zip(files, rels)]
+
+
+def cloud_fallback(job, client, why):
+    """Give the job to the normal peer-to-peer download, and say why."""
+    cloud_forget(job, client)  # if that fails, Clear tries again later
+    job["cloud"] = None
+    job["note"] = f"{why.rstrip('.')}. Downloading peer-to-peer instead."
+    job.update(percent=None, speed="Finding peers…", eta="")
+    log(f"job {job['id']}: cloud failed ({why}); peer-to-peer instead")
+    write_job(job, final=True)
+    return None
+
+
+def no_links(text):
+    """A message without web addresses in it: a download link can carry a key."""
+    return re.sub(r"\S+://\S+", "<link>", str(text))
+
+
+def run_cloud(job, stop):
+    """The cloud part of a torrent job. (rc, tail) when the job ended here
+    (done, failed, paused or cancelled); None to download it peer-to-peer."""
+    try:
+        return cloud_steps(job, stop)
+    except Exception as e:
+        # an answer shaped like nothing seen before, a file name the disk
+        # refuses...: an error the user can Retry, not a dead worker
+        log(f"job {job['id']}: cloud download failed: {no_links(repr(e))}")
+        job["cloud_error"] = no_links(f"Cloud download failed: {e or type(e).__name__}")[:300]
+        return 1, []
+
+
+def cloud_file_size(path):
+    """The size of a file aria2 has finished (no control file left), or None."""
+    try:
+        p = Path(path)
+        if p.is_file() and not Path(f"{p}.aria2").exists():
+            return p.stat().st_size
+    except (OSError, TypeError, ValueError):
+        pass
+    return None
+
+
+def cloud_steps(job, stop):
+    via = job.get("cloud")
+    client = cloud_client(read_cloud(), via)
+    if not client:
+        return cloud_fallback(job, None, "The cloud service isn't set up any more")
+    # Retry right after Cancel: let the removal of the old copy land first, or
+    # the lookup below would find that copy just before it disappears
+    waited = time.time()
+    while forget_pending(job["id"]) and time.time() - waited < 60:
+        job["speed"] = f"Waiting for {client.name} to remove the old copy…"
+        write_job(job)
+        if wait_or_stop(stop, 1):
+            return 1, []
+
+    # 1. hand the magnet over (unless the service has it already)
+    if not job.get("cloud_added"):
+        job["speed"] = f"Sending to {client.name}…"
+        write_job(job)
+        try:
+            # a job paused during its own add has a ref already: that copy is
+            # Grab's, not one the user had before
+            ref = None if job.get("cloud_ref") else client.find(job["url"])
+            finished = True
+            if ref is None:
+                # rqbit: known before its slow add answers, so a pause or
+                # cancel meanwhile can still find it. Adding again is harmless.
+                early = job.get("cloud_ref") or client.ref_for(job["url"])
+                job["cloud_ref"] = dict(early, via=via) if early else None
+                write_job(job, final=True)
+                if early:
+                    finished, ref = call_until_stopped(stop, client.add, job["url"])
+                else:
+                    ref = client.add(job["url"])  # TorBox answers at once
+        except CloudError as e:
+            return cloud_fallback(job, client, str(e))
+        if finished:
+            job.update(cloud_ref=dict(ref, via=via), cloud_added=True)
+            write_job(job, final=True)
+
+    # 2. wait until the cloud has all of it
+    ref = job.get("cloud_ref")
+    best, best_at, failing_since = -1.0, time.time(), None
+    while not (stop.paused or stop.cancelled):
+        try:
+            st = client.status(ref)
+        except CloudGone as e:
+            return cloud_fallback(job, client, str(e))
+        except CloudError as e:
+            # a moment without network shouldn't throw away what the cloud has
+            failing_since = failing_since or time.time()
+            if time.time() - failing_since > CLOUD_UNREACHABLE:
+                return cloud_fallback(job, client, str(e))
+        else:
+            failing_since = None
+            if st["done"]:
+                break
+            job["percent"], job["eta"] = st["percent"], st["eta"]
+            job["speed"] = " ".join(filter(None, [f"In {client.name}", st["speed"]]))
+            write_job(job)
+            # at 100% it's only moving the files into place: give that longer
+            limit = CLOUD_STALL * (3 if st["percent"] >= 99.9 else 1)
+            if st["percent"] > best + 0.01:
+                best, best_at = st["percent"], time.time()
+            elif time.time() - best_at > limit:
+                return cloud_fallback(job, client, f"No progress in {client.name} for {int(limit // 60)} minutes")
+        wait_or_stop(stop, CLOUD_POLL)
+    if stop.cancelled:
+        cloud_forget(job, client)
+    if stop.paused or stop.cancelled:
+        return 1, []
+
+    # 3. fetch the finished files over HTTPS
+    def failed(msg):
+        job["cloud_error"] = no_links(msg)[:300]
+        return 1, []
+    try:
+        name, files = client.files(ref)
+    except CloudError as e:
+        return failed(str(e))
+    if not files:
+        return failed(f"{client.name} has no files for this torrent")
+    targets = cloud_targets(job, name or job.get("title"), files)
+    total = sum(t[3] for t in targets)
+    # what earlier runs fetched, if it's still there as it was: [path, size]
+    fetched = {k: v for k, v in (job.get("cloud_files") or {}).items()
+               if isinstance(v, list) and len(v) == 2 and cloud_file_size(v[0]) == v[1]}
+    done_bytes = sum(t[3] for t in targets if str(t[0]) in fetched)
+    job.update(cloud_files=fetched, percent=100.0 * done_bytes / total if total else 0.0,
+               speed=f"Fetching from {client.name}…", eta="")
+    write_job(job, final=True)
+    for fid, folder, fname, size in targets:
+        if str(fid) in fetched:
+            continue
+        try:
+            url, headers = client.link(ref, fid)
+        except CloudError as e:
+            return failed(str(e))
+        rc, tail, path = cloud_fetch_file(job, stop, url, headers, folder, fname, size,
+                                          done_bytes, total, f"from {client.name}")
+        # only "Download complete" counts: aria2 closed from outside (an
+        # update, Task Manager) also exits with 0. aria2 checks the length the
+        # server sent; the service's own figure can differ (rounding), so it
+        # only goes in the log.
+        got = cloud_file_size(path) if rc == 0 and path else None
+        if got is not None:
+            if size and got != size:
+                log(f"job {job['id']}: {client.name} said {size} bytes, the server sent {got}")
+            fetched[str(fid)] = [path, got]
+            done_bytes += size
+            job["cloud_files"] = fetched
+            write_job(job, final=True)
+        elif not (stop.paused or stop.cancelled):
+            return failed(f"Fetching from {client.name} failed: {aria2_reason(tail, rc)}")
+        if stop.paused or stop.cancelled:
+            if stop.cancelled:
+                cloud_forget(job, client)
+            return 1, []
+    job["file"] = job["cloud_dir"] if len(targets) > 1 else fetched[str(targets[0][0])][0]
+    # Grab has it all now: free the cloud slot (TorBox) or the server's disk (rqbit)
+    cloud_forget(job, client)
+    return 0, []
+
+
+def aria2_reason(tail, rc):
+    """Why a cloud file didn't arrive, in aria2's words but without the link."""
+    if rc == 0:
+        return "aria2 stopped before the file was complete"
+    for line in reversed(tail):
+        m = re.search(r"errorCode=\d+\s+(.*)", line)
+        if m:
+            return no_links(re.sub(r"\s*URI=\S+", "", m.group(1))).strip()[:300] or f"exit code {rc}"
+    return f"exit code {rc}"
+
+
+def wait_or_stop(stop, seconds):
+    """Sleep, but wake for a pause or cancel. True if one came."""
+    end = time.time() + seconds
+    while time.time() < end and not (stop.paused or stop.cancelled):
+        time.sleep(0.25)
+    return stop.paused or stop.cancelled
+
+
+def cloud_spec_path(job_id):
+    return COOKIES_DIR / f"{job_path(job_id).stem}.cloud"
+
+
+def cloud_fetch_file(job, stop, url, headers, folder, name, size, done_bytes, total, label):
+    """One finished file from the cloud, with aria2. Returns (rc, tail, path):
+    path is set only if aria2 said "Download complete"."""
+    folder.mkdir(parents=True, exist_ok=True)
+    COOKIES_DIR.mkdir(parents=True, exist_ok=True)
+    if not WINDOWS:
+        os.chmod(COOKIES_DIR, 0o700)
+    # the link, and a password if there is one, go to aria2 in a file only this
+    # user can read, not on its command line (which every user can see)
+    spec = cloud_spec_path(job["id"])
+    lines = [url, f"  dir={folder}", f"  out={name}"]
+    lines += [f"  header={k}: {v}" for k, v in headers.items()]
+    if any(c in "".join(lines) for c in "\r\0") or any("\n" in l for l in lines):
+        raise CloudError("a link or name with a line break in it")
+    tail, path, last_write = [], None, 0.0
+    try:
+        fd = os.open(spec, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+        cmd = [which("aria2c"), "-x", "16", "-s", "16", "-k", "1M",
+               "--auto-file-renaming=true", "--allow-overwrite=false", "--auto-save-interval=5",
+               "--file-allocation=none", "--show-console-readout=false", "--summary-interval=1",
+               "--console-log-level=notice", "--download-result=hide", "--enable-color=false",
+               "--follow-torrent=false", "--follow-metalink=false", "-i", str(spec)]
+        stop.proc = proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=NO_WINDOW)
+        if stop.paused or stop.cancelled:
+            if WINDOWS:
+                kill_tree(proc)
+            else:
+                proc.terminate()
+        for line in proc.stdout:
+            line = line.rstrip("\r\n")
+            if m := ARIA_PROGRESS.search(line):
+                part = float(m.group(1)) / 100
+                job["percent"] = min(100.0 * (done_bytes + part * size) / total, 100.0) \
+                    if total else float(m.group(1))
+                job["speed"], job["eta"] = f"{label} {m.group(2)}/s", m.group(3) or ""
+                if time.time() - last_write > 0.5:
+                    write_job(job)
+                    last_write = time.time()
+            elif m := ARIA_DONE.search(line):
+                path = m.group(1).strip()
+            elif line.strip():
+                tail = (tail + [line])[-15:]
+        rc = proc.wait()
+    except OSError as e:
+        rc = -1
+        tail.append(repr(e))
+    finally:
+        stop.proc = None
+        spec.unlink(missing_ok=True)
+    return rc, tail, path
+
+
 def strip(s):
     s = s.strip()
     return "" if s in ("NA", "N/A", "Unknown") else s
@@ -1170,9 +1983,24 @@ def run_worker(path):
     # yt-dlp spends a few seconds on extraction (and YouTube's JS challenge)
     # before the first progress line; say so instead of a bare "Working…"
     job["speed"] = {"video": "Fetching video info…", "torrent": "Finding peers…"}.get(job["kind"], "Connecting…")
+    if job.get("cloud"):
+        job["speed"] = "Contacting the cloud…"
     write_job(job, final=True)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
+    rc = tail = None
+    if job.get("cloud"):
+        got = run_cloud(job, stop)
+        if got is not None:
+            rc, tail = got
+    if rc is None:  # not a cloud job, or the cloud gave it back
+        rc, tail = run_downloader(job, stop)
+    stop.finished.set()
+    return finish_job(job, stop, rc, tail)
+
+
+def run_downloader(job, stop):
+    """yt-dlp or aria2 for the job, until it ends. Returns (rc, tail)."""
     if job["kind"] == "video":
         wait_for_ytdlp_update(job, stop)
     cmd = ytdlp_cmd(job) if job["kind"] == "video" else aria2_cmd(job)
@@ -1247,8 +2075,12 @@ def run_worker(path):
     except Exception as e:
         rc = -1
         tail.append(repr(e))
-    stop.finished.set()
+    return rc, tail
 
+
+def finish_job(job, stop, rc, tail):
+    """Record how the job ended, tidy up, and tell the user."""
+    cloud_error = job.pop("cloud_error", None)
     job["ended"] = time.time()
     job["speed"] = job["eta"] = ""
     if job["kind"] == "video":
@@ -1280,7 +2112,7 @@ def run_worker(path):
     else:
         job["status"] = "error"
         errs = [l for l in tail if "ERROR" in l or "error" in l.lower()]
-        job["error"] = cookie_error_hint(job, errs) or unsupported_hint(job, errs) or aria2_hint(tail) or \
+        job["error"] = cloud_error or cookie_error_hint(job, errs) or unsupported_hint(job, errs) or aria2_hint(tail) or \
             (errs[-1] if errs else (tail[-1] if tail else f"exit code {rc}"))[:400]
         log(f"job {job['id']} failed rc={rc}: " + " | ".join(tail[-5:]))
     if job["status"] == "done":
@@ -1337,4 +2169,6 @@ def notify(job):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--worker":
         sys.exit(run_worker(sys.argv[2]))
+    if len(sys.argv) == 2 and sys.argv[1] == "--forget-cloud":
+        sys.exit(run_forget())
     serve()

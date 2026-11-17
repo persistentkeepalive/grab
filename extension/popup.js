@@ -42,7 +42,7 @@ function describe(job) {
 // Rows are built once per job and only rebuilt when its state changes, so a
 // button doesn't vanish under the pointer every time progress updates.
 const rows = new Map();  // job id -> { row, sig }
-const structure = (job) => [job.status, job.file, job.title, job.error].join('\u0000');
+const structure = (job) => [job.status, job.file, job.title, job.error, job.note].join('\u0000');
 
 function buildRow(job) {
   const row = el('div', `job ${job.status}`);
@@ -87,6 +87,8 @@ function buildRow(job) {
   }
   row.appendChild(meta);
   if (job.status === 'error' && job.error) row.appendChild(el('div', 'err', job.error));
+  // e.g. why a torrent went peer-to-peer instead of through the cloud
+  if (job.note) row.appendChild(el('div', 'note', job.note));
   return row;
 }
 
@@ -205,6 +207,98 @@ $('open').onclick = async () => {
   if (res && !res.ok && res.error) notice(res.error);
 };
 $('clear').onclick = async () => { await native({ cmd: 'clear' }); refresh(); };
+
+// ---------- settings: cloud torrents ----------
+//
+// The helper keeps these, the API key and password included, and never hands
+// those two back: an empty secret field means "keep the saved one".
+
+let cloudLoaded = false;
+let cloudEdited = false;  // typed into since the fields were last filled
+for (const id of ['cloudProvider', 'torboxKey', 'rqbitUrl', 'rqbitUser', 'rqbitPass']) {
+  $(id).addEventListener('input', () => { cloudEdited = true; });
+}
+
+function showCloudFields() {
+  const p = $('cloudProvider').value;
+  $('cloudTorbox').hidden = p !== 'torbox';
+  $('cloudRqbit').hidden = p !== 'rqbit';
+}
+
+function cloudStatus(text, bad) {
+  $('cloudStatus').textContent = text || '';
+  $('cloudStatus').classList.toggle('bad', !!bad);
+}
+
+function showCloud(c) {
+  const saved = 'Saved (type a new one to replace it)';
+  $('cloudProvider').value = c.provider || '';
+  $('rqbitUrl').value = c.rqbit_url || '';
+  $('rqbitUser').value = c.rqbit_user || '';
+  $('torboxKey').value = '';
+  $('rqbitPass').value = '';
+  $('torboxKey').placeholder = c.torbox_key_set ? saved : '';
+  $('rqbitPass').placeholder = c.rqbit_pass_set ? saved : '';
+  cloudEdited = false;
+  showCloudFields();
+}
+
+// show: fill the fields in, unless the user has started typing meanwhile
+async function loadCloud(show = true) {
+  const c = await native({ cmd: 'cloud', action: 'get' });
+  if (!c || !c.ok) {
+    cloudStatus(`Couldn't read the torrent settings: ${(c && c.error) || 'no answer'}. Update the helper (install it again).`, true);
+    return false;
+  }
+  cloudLoaded = true;
+  if (show && !cloudEdited) showCloud(c);
+  return true;
+}
+
+async function saveCloud() {
+  // never save over settings this popup couldn't read
+  if (!cloudLoaded && !(await loadCloud(false))) return false;
+  const msg = {
+    cmd: 'cloud', action: 'set', provider: $('cloudProvider').value,
+    rqbit_url: $('rqbitUrl').value.trim(), rqbit_user: $('rqbitUser').value.trim(),
+  };
+  if ($('torboxKey').value.trim()) msg.torbox_key = $('torboxKey').value.trim();
+  if ($('rqbitPass').value) msg.rqbit_pass = $('rqbitPass').value;
+  const r = await native(msg);
+  if (!r || !r.ok) {
+    cloudStatus((r && r.error) || 'Couldn\'t save.', true);
+    return false;
+  }
+  showCloud(r);
+  return true;
+}
+
+async function cloudButton(work) {
+  $('cloudSave').disabled = $('cloudTest').disabled = true;
+  try {
+    await work();
+  } finally {
+    $('cloudSave').disabled = $('cloudTest').disabled = false;
+  }
+}
+
+$('cloudProvider').onchange = () => {
+  showCloudFields();
+  cloudStatus($('cloudProvider').value ? 'Fill in the details, then press Save.' : '');
+  // turning it off takes effect at once; nothing else to fill in
+  if (!$('cloudProvider').value) cloudButton(async () => {
+    if (await saveCloud()) cloudStatus('Saved. Torrents download peer-to-peer.');
+  });
+};
+$('cloudSave').onclick = () => cloudButton(async () => {
+  if (await saveCloud()) cloudStatus($('cloudProvider').value ? 'Saved. Press Test to check it.' : 'Saved. Torrents download peer-to-peer.');
+});
+$('cloudTest').onclick = () => cloudButton(async () => {
+  if (!(await saveCloud())) return;
+  cloudStatus('Testing…');
+  const r = await native({ cmd: 'cloud', action: 'test' });
+  cloudStatus(r && r.ok ? `Saved. ${r.info}` : ((r && r.error) || 'The test failed.'), !(r && r.ok));
+});
 
 // ---------- tabs: Downloads / Torrents / Settings ----------
 
@@ -408,5 +502,8 @@ async function checkSiteAccess() {
   restoreFound();
   await loadSettings();
   checkSiteAccess();
-  if (await checkHelper()) poll();
+  if (await checkHelper()) {
+    loadCloud();
+    poll();
+  }
 })();

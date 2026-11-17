@@ -86,6 +86,16 @@ magnet links only, never to a `.torrent` file, so a private tracker's torrent
 is never announced elsewhere. A plain **Download link** on a `.torrent` link
 saves the file and never joins a swarm.
 
+**Cloud torrents.** With a service set up in Settings, a magnet goes to TorBox
+or the user's own rqbit server first (`run_cloud` in the helper). The worker
+adds it, polls its progress, then fetches each finished file with aria2,
+handing the link and any password over in a file only the user can read,
+not on the command line. It then removes the torrent from the service. A
+refusal, a torrent that makes no progress for 10 minutes, or a service that
+can't be reached for 2 minutes turns the job back into a normal
+peer-to-peer one, with a note saying why. `.torrent` links never go to the
+cloud. See [Cloud torrents](cloud-torrents.md).
+
 ## The Windows setup
 
 `Grab-Setup-<version>.exe` (built from `windows/installer/`) installs for the

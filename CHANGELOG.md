@@ -4,6 +4,18 @@ What changed in each release of Grab. The newest is at the top.
 
 ## Unreleased
 
+### New
+- **Cloud torrents.** Torrents downloaded at home are often slow, because
+  few peers can connect to a home connection. In **Settings → Torrents**,
+  magnet links can now go to TorBox (a cloud service with a free plan; popular
+  torrents are usually ready at once) or to your own
+  [rqbit](https://github.com/ikatson/rqbit) server. Grab then fetches the
+  finished files from there over 16 connections, and removes the torrent from
+  the service afterwards. If the service refuses a torrent or makes no
+  progress for 10 minutes, Grab downloads it peer-to-peer as before, and says
+  why. Links to `.torrent` files always stay peer-to-peer.
+  See [Cloud torrents](docs/cloud-torrents.md).
+
 ### Fixes
 - **No more "Unsafe attempt to load URL chrome-extension://…/fonts/…" errors**
   on pages like YouTube. The Download button's font now goes into the page
