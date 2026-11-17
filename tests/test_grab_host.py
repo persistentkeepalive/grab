@@ -27,7 +27,8 @@ def state(tmp_path, monkeypatch):
         "STATE_DIR": st, "JOBS_DIR": st / "jobs", "COOKIES_DIR": st / "cookies", "LOG": st / "host.log",
         "IMPERSONATE_CHECK": st / "impersonate.json", "YTDLP_UPDATE_STAMP": st / "ytdlp-update",
         "YTDLP_UPDATE_LOCK": st / "ytdlp-updating", "OUT_DIR": tmp_path / "out",
-        "CLOUD_PATH": st / "cloud.json",
+        "CLOUD_PATH": st / "cloud.json", "SETTINGS_PATH": st / "settings.json",
+        "QUEUE_LOCK": st / "queue.lock",
         "UPDATE_CHECK": st / "update-check.json", "UPDATE_STATUS": st / "update.json",
         "UPDATE_DIR": st / "updates", "UPDATE_LOG": st / "update-setup.log",
         "INSTALL_INFO": tmp_path / "share" / "install.json",
@@ -343,7 +344,7 @@ def test_retry_as_direct_file(monkeypatch, state):
     assert gh.retry_as_direct_file(job, REFUSED) is True
     assert job["kind"] == "file" and job["out"] == "A nice video _ Site.mp4" and job["status"] == "queued"
     assert job["cookies"] == ""  # aria2 can't read a browser's cookie file
-    assert started == [job]
+    assert [j["id"] for j in started] == [job["id"]]  # its turn at once: its own slot just freed
     assert json.loads(gh.job_path(job["id"]).read_text(encoding="utf-8"))["out"] == "A nice video _ Site.mp4"
 
 

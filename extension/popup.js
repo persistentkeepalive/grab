@@ -25,7 +25,7 @@ function notice(text) {
 
 function describe(job) {
   switch (job.status) {
-    case 'queued': return 'Starting…';
+    case 'queued': return job.waiting ? 'Waiting for a free slot' : 'Starting…';
     case 'running': {
       const pct = job.percent != null ? `${job.percent.toFixed(1)}%` : '';
       return [pct, job.speed, job.eta && `ETA ${job.eta}`].filter(Boolean).join(' · ') || 'Working…';
@@ -210,6 +210,28 @@ $('open').onclick = async () => {
   if (res && !res.ok && res.error) notice(res.error);
 };
 $('clear').onclick = async () => { await native({ cmd: 'clear' }); refresh(); };
+
+// ---------- settings: downloads at once ----------
+//
+// The helper keeps this one: it decides when waiting downloads start, also
+// while the browser is closed.
+
+async function loadQueue() {
+  const res = await native({ cmd: 'queue' });
+  if (!res || !res.ok) {
+    $('parallelHint').textContent = 'Update the helper (install it again) to use this.';
+    return;
+  }
+  $('parallel').value = String(res.parallel);
+  $('parallel').disabled = false;
+}
+
+$('parallel').onchange = async () => {
+  const res = await native({ cmd: 'queue', parallel: Number($('parallel').value) });
+  if (!res || !res.ok) notice(`Couldn't save it: ${(res && res.error) || 'no answer'}`);
+  loadQueue();
+  refresh();
+};
 
 // ---------- settings: cloud torrents ----------
 //
@@ -613,6 +635,7 @@ async function checkForUpdate() {
   if (helper && catchUp(helper.version)) return;
   if (helper) {
     loadCloud();
+    loadQueue();
     poll();
     checkForUpdate();
   }

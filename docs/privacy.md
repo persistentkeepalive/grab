@@ -13,6 +13,7 @@ and a helper program it talks to.
 | The helper's log | `host.log` in the same `state` folder | Up to about 1 MB, plus one older copy |
 | Settings (quality menu, login choice, blocked sites) | The browser's extension storage | Until you change them or remove Grab |
 | Streams detected in a tab, torrents found on a page | The browser's memory | Until the tab closes (streams) or an hour passes (torrents) |
+| How many downloads run at once | `settings.json` in the `state` folder | Until you change it |
 | Cloud torrent settings (TorBox API key, or your rqbit server's address, username and password) | `cloud.json` in the `state` folder, readable by your user only | Until you change them |
 | A site's cookies, only with **Use my browser login → This browser** | A file in the `state` folder only your user can read | Deleted when that download finishes or is cleared |
 
