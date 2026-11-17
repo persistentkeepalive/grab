@@ -1,0 +1,112 @@
+<!doctype html>
+<!-- Test page for the update dot and notification (extension/background.js).
+     It loads the real background script with stand-ins for the extension
+     APIs, plays through an update being found, and prints PASS/FAIL lines.
+     The page title becomes PASS or FAIL. -->
+<html>
+<head><meta charset="utf-8"><title>update-notice test</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+  // what the background script did, and what the helper answers
+  const state = { badge: '', color: '', title: 'Grab', notes: [], alarms: {}, tabs: [], popups: 0, popupFails: false, native: [] };
+  const fake = { check: { ok: true, newer: false } };
+  const listeners = {};
+  const fire = (name, ...args) => (listeners[name] || []).map((fn) => fn(...args));
+  const event = (name) => ({ addListener: (fn) => (listeners[name] = listeners[name] || []).push(fn), removeListener() {}, hasListener: () => false });
+  // a namespace: events made on demand, anything else a no-op
+  const ns = (prefix, own = {}) => new Proxy(own, {
+    get: (t, k) => (k in t ? t[k] : (t[k] = typeof k === 'string' && k.startsWith('on') ? event(`${prefix}.${k}`) : () => undefined)),
+  });
+  const store = (area) => {
+    const data = {};
+    return {
+      get: async (key) => (typeof key === 'string' ? { [key]: data[key] } : { ...data }),
+      set: async (obj) => {
+        const changes = {};
+        for (const [k, v] of Object.entries(obj)) { changes[k] = { oldValue: data[k], newValue: v }; data[k] = v; }
+        fire('storage.onChanged', changes, area);
+      },
+      remove: async (k) => { delete data[k]; },
+    };
+  };
+  globalThis.chrome = {
+    runtime: ns('runtime', {
+      getURL: (p) => `chrome-extension://test/${p}`,
+      getManifest: () => ({ version: '0.4.2' }),
+      getPlatformInfo: async () => ({ os: 'win' }),
+      sendNativeMessage: async (host, msg) => { state.native.push(msg.cmd); return msg.cmd === 'update_check' ? fake.check : { ok: true }; },
+    }),
+    storage: { local: store('local'), session: store('session'), onChanged: event('storage.onChanged') },
+    action: ns('action', {
+      setBadgeText: (o) => { state.badge = o.text; },
+      setBadgeBackgroundColor: (o) => { state.color = o.color; },
+      setTitle: (o) => { state.title = o.title; },
+      openPopup: async () => { if (state.popupFails) throw new Error('not allowed here'); state.popups++; },
+    }),
+    notifications: ns('notifications', { create: (id, o) => { state.notes.push({ id, ...o }); }, clear() {} }),
+    alarms: ns('alarms', { create: (name, o) => { state.alarms[name] = o; } }),
+    contextMenus: ns('contextMenus', { removeAll: (cb) => cb && cb(), create() {} }),
+    tabs: ns('tabs', { create: (o) => { state.tabs.push(o.url); } }),
+    webRequest: ns('webRequest'), cookies: ns('cookies'), downloads: ns('downloads'),
+  };
+</script>
+<script src="../extension/background.js"></script>
+<script>
+  const out = document.getElementById('out');
+  let failures = 0;
+  const check = (cond, what) => { out.textContent += `${cond ? 'PASS' : 'FAIL'} ${what}\n`; failures += !cond; };
+  const tick = (ms = 50) => new Promise((r) => setTimeout(r, ms));
+  const alarm = async () => { fire('alarms.onAlarm', { name: 'grab-update-check' }); await tick(); };
+  const NEWER = { ok: true, newer: true, auto: true, latest: '0.5.0', notes: 'https://github.com/persistentkeepalive/grab/releases/tag/v0.5.0' };
+
+  (async () => {
+    fire('runtime.onInstalled', { reason: 'install' });
+    const a = state.alarms['grab-update-check'];
+    check(a && a.periodInMinutes === 360 && a.delayInMinutes === 1, `install schedules the check every 6 hours (${JSON.stringify(a)})`);
+
+    await alarm();
+    check(state.badge === '' && state.notes.length === 0, 'up to date: no dot, no notification');
+
+    fake.check = NEWER;
+    await alarm();
+    check(state.badge === '•' && state.color === '#2563eb', `update found: blue dot on the icon (${state.badge} ${state.color})`);
+    check(state.title === 'Grab 0.5.0 is available', `tooltip says so (${state.title})`);
+    check(state.notes.length === 1 && state.notes[0].id === 'grab-update' && state.notes[0].title === 'Grab 0.5.0 is available'
+          && /update/i.test(state.notes[0].message), `one notification (${state.notes.map((n) => n.title)})`);
+
+    await alarm();
+    check(state.notes.length === 1, 'the same version again: no second notification');
+
+    flashBadge('↓', '#2563eb');
+    check(state.badge === '↓', 'a download flashes ↓');
+    await tick(2700);
+    check(state.badge === '•', `then the dot is back (${state.badge})`);
+
+    await Promise.all(fire('notifications.onClicked', 'grab-update'));
+    check(state.popups === 1, 'clicking the notification opens the popup');
+    state.popupFails = true;
+    await Promise.all(fire('notifications.onClicked', 'grab-update'));
+    check(state.tabs[0] === NEWER.notes, `where the popup can't open: the release page (${state.tabs[0]})`);
+
+    fake.check = { ok: true, newer: false, latest: '0.5.0' };
+    await alarm();
+    check(state.badge === '' && state.title === 'Grab', 'up to date again: dot and tooltip cleared');
+
+    fake.check = { ...NEWER, latest: '0.6.0' };
+    await alarm();
+    check(state.notes.length === 2 && state.notes[1].title === 'Grab 0.6.0 is available', 'a newer version: notified again, once');
+
+    await chrome.storage.local.set({ settings: { updates: false } });
+    await tick();
+    check(state.badge === '', '"Check for updates" off: the dot goes');
+    const calls = state.native.length;
+    await alarm();
+    check(state.native.length === calls && state.badge === '', 'and no more checks while it\'s off');
+
+    out.textContent += `\n${failures} failure(s)\n`;
+    document.title = failures ? 'FAIL' : 'PASS';
+  })().catch((e) => { out.textContent += `FAIL ${e.stack}\n`; document.title = 'FAIL'; });
+</script>
+</body>
+</html>

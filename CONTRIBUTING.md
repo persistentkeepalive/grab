@@ -62,6 +62,9 @@ middle of a download and checks that Retry finishes it.
 **Browser-side tests** (CI runs them in headless Chrome; open them in a
 browser to see the PASS/FAIL lines):
 - `tests/torrent-scan.html`: the torrent scanner on sample markup.
+- `tests/update-notice.html`: the real `background.js` with stand-ins for
+  the extension APIs: the update dot, one notification per version, the
+  notification opening the popup, and the setting turning it all off.
 - `tests/video-button.html`: the real `content.js` with stand-ins for the
   extension APIs. It drives the Download button: lazy videos resolving to
   their own file, several videos with several streams (no guessing), a click
