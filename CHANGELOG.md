@@ -15,8 +15,26 @@ What changed in each release of Grab. The newest is at the top.
   progress for 10 minutes, Grab downloads it peer-to-peer as before, and says
   why. Links to `.torrent` files always stay peer-to-peer.
   See [Cloud torrents](docs/cloud-torrents.md).
+- **Downloads take turns.** Three run at once and the rest wait in the list
+  as *Waiting for a free slot*, starting by themselves as others finish.
+  Before, ten links meant 160 connections at once, and all ten crawled.
+  Change the number (1 to 10, or no limit) in **Settings → Downloads at
+  once**. After a restart, waiting downloads start once you open Grab's
+  popup.
+- **Google Drive and MediaFire links work with Download link.** Before, Grab
+  saved the site's page under the file's name. Now it asks the site for the
+  file: Drive's big files skip the "can't scan this file for viruses" page,
+  Google Docs, Sheets and Slides come as Word, Excel and PowerPoint files,
+  and a paused MediaFire download gets a fresh link on Resume (MediaFire's
+  expire within hours). A private Drive file needs **Use my browser login →
+  This browser**. A folder link says to open the folder instead.
 
 ### Fixes
+- **A web page is no longer saved as the file.** When a site answers a
+  download with its login, error or "click to download" page, Grab used to
+  save that page under the file's name (a `.zip` that won't open). Now the
+  download fails and says so, and the page is kept as `<name>.html`, so you
+  can see what the site said.
 - **No more "Unsafe attempt to load URL chrome-extension://…/fonts/…" errors**
   on pages like YouTube. The Download button's font now goes into the page
   through the FontFace API instead of a link to the extension's files, so

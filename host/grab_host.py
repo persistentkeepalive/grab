@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import uuid
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
@@ -341,6 +342,138 @@ def kill_tree(proc):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
 
 
+# ---------- queue ----------
+#
+# At most `parallel` downloads run at once; the rest wait ("queued" with
+# "waiting": true) and start, oldest first, as running ones end. Ten links
+# at 16 connections each would otherwise all crawl at once. Whoever frees a
+# slot or adds a job (a worker ending, start, resume, the setting changing,
+# and the popup's list as a safety net) calls start_waiting(), under a lock
+# file, since those are separate processes.
+
+SETTINGS_PATH = STATE_DIR / "settings.json"
+QUEUE_LOCK = STATE_DIR / "queue.lock"
+PARALLEL_DEFAULT = 3
+PARALLEL_MAX = 10  # 0 is "no limit"
+STARTING_GRACE = 30  # a spawned worker not alive yet still holds its slot this long
+
+
+def read_settings():
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            s = json.load(f)
+        return s if isinstance(s, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def parallel_limit():
+    n = read_settings().get("parallel", PARALLEL_DEFAULT)
+    return n if isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= PARALLEL_MAX else PARALLEL_DEFAULT
+
+
+def cmd_queue(msg):
+    """Get, or set with "parallel", how many downloads run at once."""
+    if "parallel" in msg:
+        n = msg["parallel"]
+        if not (isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= PARALLEL_MAX):
+            return {"ok": False, "error": f"parallel must be 0 (no limit) to {PARALLEL_MAX}"}
+        s = read_settings()
+        s["parallel"] = n
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = SETTINGS_PATH.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(s), encoding="utf-8")
+        for _ in range(40):
+            try:
+                os.replace(tmp, SETTINGS_PATH)
+                break
+            except PermissionError:  # Windows: a worker reading it
+                time.sleep(0.05)
+        else:
+            drop(tmp)
+            return {"ok": False, "error": "couldn't save the setting, try again"}
+        start_waiting()  # a higher limit starts waiting downloads now
+    return {"ok": True, "parallel": parallel_limit()}
+
+
+class queue_lock:
+    """Held while deciding which waiting jobs start. Held for milliseconds;
+    one left by a killed process is taken over after STALE seconds, which
+    the default wait outlasts."""
+    WAIT = 20
+    STALE = 15
+
+    def __init__(self, wait=None):
+        self.wait = self.WAIT if wait is None else wait
+
+    def __enter__(self):
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        deadline = time.time() + self.wait
+        while True:
+            try:
+                os.close(os.open(QUEUE_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+                self.held = True
+                return self
+            except OSError:  # held; or on Windows being removed right now
+                pass
+            try:
+                if time.time() - QUEUE_LOCK.stat().st_mtime > self.STALE:
+                    drop(QUEUE_LOCK)
+            except OSError:
+                pass  # just released: the next pass takes it
+            if time.time() > deadline:
+                # whoever holds it starts what it can; the popup's list or the
+                # next worker to end starts the rest
+                log("queue lock busy")
+                self.held = False
+                return self
+            time.sleep(0.05)
+
+    def __exit__(self, *_exc):
+        if self.held:
+            drop(QUEUE_LOCK)
+
+
+def holds_slot(job):
+    if job.get("status") not in ACTIVE or job.get("waiting"):
+        return False
+    queued_at = job.get("queued_at") or job.get("started", 0)
+    return worker_alive(job) or time.time() - queued_at < STARTING_GRACE
+
+
+def all_jobs():
+    return [j for j in (read_job(p) for p in JOBS_DIR.glob("*.json")) if j] if JOBS_DIR.is_dir() else []
+
+
+def start_waiting(wait=None):
+    """Start waiting jobs, oldest first, while there are free slots."""
+    with queue_lock(wait) as lock:
+        if not lock.held:
+            return  # never start jobs from a list read without the lock
+        jobs = all_jobs()
+        waiting = sorted((j for j in jobs if j.get("status") == "queued" and j.get("waiting")),
+                         key=lambda j: j.get("queued_at") or 0)
+        if not waiting:
+            return
+        limit = parallel_limit()
+        busy = sum(holds_slot(j) for j in jobs)
+        for job in waiting:
+            if limit and busy >= limit:
+                break
+            job["waiting"] = False
+            job["queued_at"] = time.time()
+            write_job(job, final=True)
+            spawn_worker(job)
+            busy += 1
+
+
+def enqueue(job):
+    """Write a job that is to run, and start it if there's a free slot."""
+    job.update(status="queued", waiting=True)
+    write_job(job, final=True)
+    start_waiting()
+
+
 # ---------- requests from the extension ----------
 
 def valid_url(u):
@@ -453,8 +586,7 @@ def cmd_start(msg):
     }
     if cookies == THIS_BROWSER:
         write_cookie_file(job["id"], msg.get("cookieJar"))
-    write_job(job, final=True)
-    spawn_worker(job)
+    enqueue(job)
     return {"ok": True, "id": job["id"]}
 
 
@@ -467,10 +599,15 @@ def cmd_list(_msg):
                 continue
             queued_at = job.get("queued_at") or job.get("started", 0)
             # generous: a first Python start on Windows (with antivirus) can be slow
-            if job.get("status") in ACTIVE and not worker_alive(job) and time.time() - queued_at > 30:
+            if job.get("status") in ACTIVE and not job.get("waiting") and not worker_alive(job) \
+                    and time.time() - queued_at > STARTING_GRACE:
                 job["status"] = "error"
                 job["error"] = job.get("error") or "worker stopped unexpectedly"
             jobs.append(job)
+    if any(j.get("status") == "queued" and j.get("waiting") for j in jobs):
+        # a worker that crashed never started the next one. Polled every
+        # second, so it needn't wait for a busy lock: the next poll retries.
+        start_waiting(wait=1)
     jobs.sort(key=lambda j: j.get("started", 0), reverse=True)
     return {"ok": True, "jobs": jobs[:MAX_LISTED]}
 
@@ -494,11 +631,20 @@ def cmd_cancel(msg):
         return {"ok": True}
     if worker_alive(job):
         request_stop(job, "cancel")
-    else:
-        # paused (no worker running): just mark it, and free the cloud's copy
+        return {"ok": True}
+    with queue_lock():
+        # paused or waiting (no worker running): just mark it, and free the
+        # cloud's copy. Read again: start_waiting() may have started it since.
+        job = read_job(job_path(job["id"])) or job
+        if worker_alive(job):
+            request_stop(job, "cancel")
+            return {"ok": True}
+        if job.get("status") in FINISHED:
+            return {"ok": True}
         forget_later([job])
         job["cloud_ref"], job["cloud_added"] = None, False
         job["status"] = "cancelled"
+        job["waiting"] = False
         job["ended"] = time.time()
         write_job(job, final=True)
     return {"ok": True}
@@ -521,8 +667,8 @@ def cmd_resume(msg):
     job, err = load_job(msg)
     if err:
         return err
-    if job.get("status") in ACTIVE and worker_alive(job):
-        return {"ok": True}
+    if job.get("status") in ACTIVE and (worker_alive(job) or job.get("waiting")):
+        return {"ok": True}  # running, or already waiting its turn
     if job.get("status") == "done":
         return {"ok": False, "error": "already finished"}
     # the extension sends the login setting as it is now, so changing it in
@@ -536,9 +682,8 @@ def cmd_resume(msg):
             write_cookie_file(job["id"], msg.get("cookieJar"))
         else:
             remove_cookie_file(job["id"])
-    job.update(status="queued", error=None, speed="", eta="", pid=None, ended=None, queued_at=time.time())
-    write_job(job, final=True)
-    spawn_worker(job)
+    job.update(error=None, speed="", eta="", pid=None, ended=None, queued_at=time.time())
+    enqueue(job)
     return {"ok": True}
 
 
@@ -616,7 +761,8 @@ def cmd_open(msg):
 
 
 COMMANDS = {"ping": cmd_ping, "start": cmd_start, "list": cmd_list, "cancel": cmd_cancel,
-            "pause": cmd_pause, "resume": cmd_resume, "clear": cmd_clear, "open": cmd_open}
+            "pause": cmd_pause, "resume": cmd_resume, "clear": cmd_clear, "open": cmd_open,
+            "queue": cmd_queue}
 
 
 def read_message():
@@ -746,11 +892,10 @@ def retry_as_direct_file(job, tail):
         "kind": "file", "out": name, "title": name, "direct_retry": True,
         # aria2 can only use cookies handed over in a file
         "cookies": job.get("cookies") if job.get("cookies") == THIS_BROWSER else "",
-        "status": "queued", "error": None, "percent": None, "speed": "", "eta": "",
+        "error": None, "percent": None, "speed": "", "eta": "",
         "file": None, "pid": None, "queued_at": time.time(), "ended": None,
     })
-    write_job(job, final=True)
-    spawn_worker(job)
+    enqueue(job)  # this worker is about to end, freeing its slot for it
     return True
 
 
@@ -924,7 +1069,7 @@ def public_trackers():
     return cached if len(cached) >= 5 else BUILTIN_TRACKERS
 
 
-def aria2_cmd(job):
+def aria2_cmd(job, url=None):
     # no -c: it makes aria2 treat ANY same-named file as a partial download
     # of this one (corrupting it). A paused download still resumes, because
     # aria2 continues automatically when its .aria2 control file is present;
@@ -970,7 +1115,310 @@ def aria2_cmd(job):
         # a link to a .torrent (or a metalink) is saved as that file; only a
         # torrent download, started on purpose, joins a swarm
         cmd += ["--follow-torrent=false", "--follow-metalink=false"]
-    return cmd + [job["url"]]
+    return cmd + [url or job["url"]]
+
+
+# ---------- links to a site's page rather than the file ----------
+#
+# A Google Drive or MediaFire link opens the site's page about the file, and
+# aria2 would save that page under the file's name. Grab asks the site for
+# the file's own address first (again on every start, since MediaFire's
+# expire within hours), and checks every finished download for a web page
+# sent in place of the file. Pages are recognised by their structure (a
+# form's id, a link's id), never by their words, which the sites translate.
+
+class SiteError(Exception):
+    """The site won't give the file; the message says what to do instead."""
+
+
+GOOGLE_FILE_HOST = "drive.usercontent.google.com"
+DRIVE_ID = re.compile(r"[A-Za-z0-9_-]{10,}")
+DOC_EXPORTS = {"document": "docx", "spreadsheets": "xlsx", "presentation": "pptx"}
+DRIVE_FOLDER = ("That's a Google Drive folder, not a file. Open it and download the files from it, "
+                "or use Drive's own Download, which makes a zip.")
+MEDIAFIRE_KEY = re.compile(r"[A-Za-z0-9]{6,32}")
+MEDIAFIRE_FILE_HOST = re.compile(r"download\d*\.mediafire\.com")
+PAGE_PEEK = 512 * 1024  # enough of a site's page to find its form or button
+
+
+def site_host(url):
+    try:
+        parts = urlsplit(url)
+        return parts, (parts.hostname or "").lower()
+    except ValueError:
+        return None, ""
+
+
+def drive_target(url):
+    """The address of the file behind a Google Drive or Docs link, or None
+    if `url` isn't one (or already is the file's address). A Doc becomes its
+    Office export. Raises SiteError for a folder."""
+    parts, host = site_host(url)
+    if host not in ("drive.google.com", "docs.google.com", GOOGLE_FILE_HOST):
+        return None
+    q = parse_qs(parts.query)
+    first = lambda k: (q.get(k) or [""])[0]  # noqa: E731
+    segs = [s for s in parts.path.split("/") if s]
+    # an account in the path: /file/u/1/d/ID, /drive/u/0/folders/ID
+    user = None
+    for i in range(len(segs) - 2):
+        if segs[i + 1] == "u" and segs[i + 2].isdigit():
+            user = segs[i + 2]
+            segs = segs[:i + 1] + segs[i + 3:]
+            break
+    key = [("resourcekey", first("resourcekey"))] if first("resourcekey") else []
+    extra = key + ([("authuser", first("authuser") or user)] if first("authuser") or user else [])
+
+    if host == "drive.google.com" and (segs[:1] == ["drive"] and "folders" in segs
+                                       or segs[:1] in (["folderview"], ["embeddedfolderview"])):
+        raise SiteError(DRIVE_FOLDER)
+    if host == "docs.google.com" and len(segs) >= 3 and segs[1] == "d" and DRIVE_ID.fullmatch(segs[2]):
+        if segs[0] in DOC_EXPORTS:
+            return (f"https://docs.google.com/{segs[0]}/d/{segs[2]}/export?"
+                    + urlencode([("format", DOC_EXPORTS[segs[0]])] + key))
+        if segs[0] == "drawings":
+            return f"https://docs.google.com/drawings/d/{segs[2]}/export/png" + ("?" + urlencode(key) if key else "")
+    file_id = None
+    if len(segs) >= 3 and segs[:2] == ["file", "d"]:
+        file_id = segs[2]
+    elif segs in (["uc"], ["open"], ["download"]):
+        if host == GOOGLE_FILE_HOST and first("confirm"):
+            return None  # the browser's own "Download anyway" link: the file already
+        file_id = first("id")
+    if not (file_id and DRIVE_ID.fullmatch(file_id)):
+        return None
+    # confirm= skips the "can't scan this file for viruses" page of big files
+    return f"https://{GOOGLE_FILE_HOST}/download?" + urlencode(
+        [("id", file_id), ("export", "download"), ("confirm", "t")] + extra)
+
+
+def mediafire_page(url):
+    """The file's page for a MediaFire link (its page, or an expiring file
+    address), or None if `url` isn't one. Raises SiteError for a folder."""
+    parts, host = site_host(url)
+    segs = [s for s in parts.path.split("/") if s] if parts else []
+    if MEDIAFIRE_FILE_HOST.fullmatch(host):
+        # /<ticket>/<key>/<name>: the ticket expires, the key doesn't
+        key = segs[1] if len(segs) >= 3 else None
+    elif host in ("mediafire.com", "www.mediafire.com"):
+        if segs[:1] == ["folder"]:
+            raise SiteError("That's a MediaFire folder, not a file. Open it and download the files from it.")
+        if len(segs) >= 2 and segs[0] in ("file", "file_premium", "download", "view"):
+            key = segs[1]
+        elif not segs and MEDIAFIRE_KEY.fullmatch(parts.query or ""):
+            key = parts.query  # mediafire.com/?<key>
+        else:
+            return None
+    else:
+        return None
+    return f"https://www.mediafire.com/file/{key}" if key and MEDIAFIRE_KEY.fullmatch(key) else None
+
+
+class PageReader(HTMLParser):
+    """The bits of a site's page Grab looks for: Drive's download form, with
+    its hidden inputs; MediaFire's download button; Drive's error text."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.form = None        # (action, method) of form#download-form
+        self.inputs = []        # its hidden inputs, in order
+        self.button = None      # href of a#downloadButton
+        self.error = []         # text of .uc-error-caption / .uc-error-subcaption
+        self._in_form = False
+        self._err_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "form" and a.get("id") == "download-form":
+            self.form = (a.get("action") or "", (a.get("method") or "get").lower())
+            self._in_form = True
+        elif tag == "input" and self._in_form and (a.get("type") or "").lower() == "hidden" and a.get("name"):
+            self.inputs.append((a["name"], a.get("value") or ""))
+        elif tag == "a" and a.get("id") == "downloadButton" and a.get("href"):
+            self.button = self.button or a["href"]
+        if self._err_depth:
+            self._err_depth += 1
+        elif {"uc-error-caption", "uc-error-subcaption"} & set((a.get("class") or "").split()):
+            self._err_depth = 1
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self._in_form = False
+        if self._err_depth:
+            self._err_depth -= 1
+
+    def handle_data(self, data):
+        if self._err_depth and data.strip():
+            self.error.append(data.strip())
+
+
+def job_cookie_jar(job):
+    """The cookies handed over for the job, for Python's own requests (the
+    same file aria2 reads; http.cookiejar's reader skips HttpOnly ones)."""
+    from http.cookiejar import Cookie, CookieJar
+    jar = CookieJar()
+    path = cookie_path(job["id"])
+    if job.get("cookies") != THIS_BROWSER or not path.exists():
+        return jar
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return jar
+    for line in lines:
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_"):]
+        elif line.startswith("#") or not line.strip():
+            continue
+        f = line.split("\t")
+        if len(f) != 7:
+            continue
+        domain, sub, path_, secure, expires, name, value = f
+        jar.set_cookie(Cookie(
+            0, name, value, None, False, domain, sub == "TRUE", domain.startswith("."),
+            path_, True, secure == "TRUE", int(expires) if expires.isdigit() and expires != "0" else None,
+            expires == "0", None, None, {}))
+    return jar
+
+
+def site_get(job, url, page=False):
+    """GET `url` as aria2 would (the job's cookies and referer), following
+    redirects. Returns (status, final url, content type, start of the body
+    if it's a web page). A file's body isn't read: its first byte is asked
+    for, so this costs the site next to nothing."""
+    from http.client import HTTPException
+    from urllib.error import HTTPError
+    from urllib.request import HTTPCookieProcessor, Request, build_opener
+    headers = {"User-Agent": "aria2/1.37.0"}
+    if job.get("page"):
+        headers["Referer"] = job["page"]
+    if not page:
+        headers["Range"] = "bytes=0-0"
+    opener = build_opener(HTTPCookieProcessor(job_cookie_jar(job)))
+    try:
+        r = opener.open(Request(url, headers=headers), timeout=20)
+    except HTTPError as e:
+        r = e
+    except (OSError, ValueError, HTTPException) as e:
+        host = site_host(url)[1]
+        raise SiteError(f"Couldn't reach {host}: {getattr(e, 'reason', e)}") from e
+    with r:
+        ctype = (r.headers.get("Content-Type") or "").lower()
+        try:
+            body = r.read(PAGE_PEEK).decode("utf-8", "replace") if "html" in ctype else ""
+        except (OSError, ValueError, AttributeError, HTTPException):  # cut off, or no body
+            body = ""
+        return getattr(r, "status", None) or r.code, r.geturl(), ctype, body
+
+
+def resolve_drive(job, target):
+    """The address aria2 gets for a Drive file: `target` itself, once Drive
+    answers it with the file; through the "Download anyway" form if Drive
+    still shows it."""
+    login_hint = ("Turn on Settings → Use my browser login → This browser, sign in to Google "
+                  "in this browser, and press Retry.")
+    for _ in range(2):
+        status, final, ctype, body = site_get(job, target)
+        fhost = site_host(final)[1]
+        if fhost == "accounts.google.com" or fhost.endswith(".accounts.google.com"):
+            raise SiteError("This Google Drive file isn't shared with everyone. " + login_hint)
+        # 416: an empty file has no byte 0
+        if (status < 400 or status == 416) and "html" not in ctype:
+            return target
+        page = PageReader()
+        page.feed(body)
+        if page.form and page.form[1] == "get":
+            nxt = page.form[0]
+            if site_host(nxt)[1] == GOOGLE_FILE_HOST and nxt.startswith("https://") and page.inputs:
+                target = nxt.split("?")[0] + "?" + urlencode(page.inputs)
+                continue
+        # the page's lines and its link's text, as one sentence
+        said = re.sub(r"\s+([.,])", r"\1", re.sub(r"\s+", " ", " ".join(page.error)))[:300]
+        if said:
+            raise SiteError(f"Google Drive said: {said}")
+        if status in (401, 403, 404):
+            raise SiteError("Google Drive won't give this file: it doesn't exist, or isn't shared "
+                            "with you. " + login_hint)
+        raise SiteError("Google Drive sent a web page instead of the file. Open the link in the "
+                        "browser and download it from there.")
+    raise SiteError("Google Drive kept asking to confirm the download. Open the link in the "
+                    "browser and download it from there.")
+
+
+def resolve_mediafire(job, page_url):
+    """Today's address of the file on a MediaFire page."""
+    status, final, ctype, body = site_get(job, page_url, page=True)
+    if status == 404:
+        raise SiteError("MediaFire says this file doesn't exist (any more).")
+    page = PageReader()
+    page.feed(body)
+    href = page.button or ""
+    if href and MEDIAFIRE_FILE_HOST.fullmatch(site_host(href)[1]) and href.startswith("https://"):
+        return href
+    raise SiteError("MediaFire didn't show a download button (the file may be gone, or the site "
+                    "wants a browser check). Open the link in the browser and download it from there.")
+
+
+def site_url(job):
+    """The address aria2 should download for a file job: the site's file
+    address for a Drive or MediaFire link, else the job's own URL."""
+    url = job["url"]
+    if (target := drive_target(url)) is not None:
+        return resolve_drive(job, target)
+    if (page := mediafire_page(url)) is not None:
+        return resolve_mediafire(job, page)
+    return url
+
+
+WEB_PAGE_COMMENT = re.compile(rb"<!--.*?-->", re.S)
+WEB_PAGE_START = re.compile(rb"\s*<(!doctype\s+html|html[\s>])", re.I)
+WEB_PAGE_EXTS = {".htm", ".html", ".xhtml", ".shtml", ".mht", ".mhtml"}
+
+
+def site_of(url):
+    """The site name for a link site_url() asks about first, else None."""
+    try:
+        if drive_target(url) is not None:
+            return "Google Drive"
+        if mediafire_page(url) is not None:
+            return "MediaFire"
+    except SiteError:
+        return "Google Drive" if site_host(url)[1].endswith("google.com") else "MediaFire"
+    return None
+
+
+def set_aside_page(path):
+    """Rename a web page saved under a file's name to <name>.html (never over
+    an existing file), so it isn't mistaken for the file. The new path, or
+    None if it couldn't be renamed."""
+    for n in range(100):
+        new = path.with_name(path.name + (f".{n}" if n else "") + ".html")
+        if new.exists():
+            continue
+        try:
+            # exists() above; os.rename refuses an existing target on
+            # Windows, and on Linux only a name taken in this instant is lost
+            os.rename(path, new)
+            return new
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+    return None
+
+
+def is_web_page(path):
+    """A finished download that is a web page, though its name says it isn't
+    one: the site's login, error or "click to download" page."""
+    p = Path(path)
+    if p.suffix.lower() in WEB_PAGE_EXTS:
+        return False
+    try:
+        with open(p, "rb") as f:
+            head = f.read(4096)
+    except OSError:
+        return False
+    # comments first, separately: one pattern for both backtracks badly
+    head = WEB_PAGE_COMMENT.sub(b"", head.lstrip(b"\xef\xbb\xbf"))
+    return bool(WEB_PAGE_START.match(head))
 
 
 # ---------- cloud torrents ----------
@@ -1978,8 +2426,18 @@ def run_worker(path):
     stop = Stop()
     install_stop_handlers(job, stop)
 
-    job["pid"] = os.getpid()
-    job["status"] = "running"
+    with queue_lock() as lock:
+        # claimed under the lock, so a Cancel or a second start_waiting() in
+        # between can't be overwritten, and two workers never run one job
+        if not lock.held:
+            log(f"job {job['id']}: queue lock busy, not starting")
+            return 0
+        job = read_job(path)
+        if not job or job.get("status") != "queued" or job.get("waiting") or worker_alive(job):
+            return 0  # cancelled before it started, not its turn yet, or taken
+        job["pid"] = os.getpid()
+        job["status"] = "running"
+        write_job(job, final=True)
     # yt-dlp spends a few seconds on extraction (and YouTube's JS challenge)
     # before the first progress line; say so instead of a bare "Working…"
     job["speed"] = {"video": "Fetching video info…", "torrent": "Finding peers…"}.get(job["kind"], "Connecting…")
@@ -2003,8 +2461,24 @@ def run_downloader(job, stop):
     """yt-dlp or aria2 for the job, until it ends. Returns (rc, tail)."""
     if job["kind"] == "video":
         wait_for_ytdlp_update(job, stop)
-    cmd = ytdlp_cmd(job) if job["kind"] == "video" else aria2_cmd(job)
-    if ipv6_broken(job["url"]):
+    url = job["url"]
+    site = site_of(url) if job["kind"] == "file" else None
+    if site:
+        job["speed"] = f"Asking {site} for the file…"
+        write_job(job)
+        try:
+            done, url = call_until_stopped(stop, site_url, job)
+        except SiteError as e:
+            job["site_error"] = str(e)
+            return 1, [str(e)]
+        except Exception as e:  # never die without finish_job()
+            log(f"job {job['id']}: asking {site} failed: {e!r}")
+            job["site_error"] = f"Couldn't get the file's address from {site}. Press Retry."
+            return 1, [repr(e)]
+        if not done:
+            return 1, []  # paused or cancelled; finish_job says which
+    cmd = ytdlp_cmd(job) if job["kind"] == "video" else aria2_cmd(job, url)
+    if ipv6_broken(url):
         log(f"job {job['id']}: IPv6 doesn't answer for this site, using IPv4")
         # yt-dlp's command ends "-- URL", aria2's ends "URL": options go before those
         if job["kind"] == "video":
@@ -2075,12 +2549,25 @@ def run_downloader(job, stop):
     except Exception as e:
         rc = -1
         tail.append(repr(e))
+    if rc == 0 and job["kind"] == "file" and job.get("file") and is_web_page(job["file"]):
+        # the site's login, error or "click to download" page, not the file
+        page = set_aside_page(Path(job["file"]))
+        log(f"job {job['id']}: got a web page instead of the file, kept as {page}")
+        kept = (f"Grab kept it as {page.name}. " if page else
+                f"It's still saved as {Path(job['file']).name}, which is that page, not the file. ")
+        job["site_error"] = (
+            f"{site or 'The site'} sent a web page instead of the file (a login, an error or a "
+            f"\"click to download\" page). {kept}Download it in the browser instead, or turn on "
+            "Settings → Use my browser login → This browser and press Retry.")
+        job["file"] = None
+        rc = 1
     return rc, tail
 
 
 def finish_job(job, stop, rc, tail):
     """Record how the job ended, tidy up, and tell the user."""
-    cloud_error = job.pop("cloud_error", None)
+    site_error = job.pop("site_error", None)
+    cloud_error = job.pop("cloud_error", None) or site_error
     job["ended"] = time.time()
     job["speed"] = job["eta"] = ""
     if job["kind"] == "video":
@@ -2122,6 +2609,7 @@ def finish_job(job, stop, rc, tail):
     # update yt-dlp: Cancel on a paused job must not wait for us
     job["pid"] = None
     write_job(job, final=True)
+    start_waiting()
     notify(job)
     if job["kind"] == "video":
         maybe_update_ytdlp(job["id"])
@@ -2168,7 +2656,13 @@ def notify(job):
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--worker":
-        sys.exit(run_worker(sys.argv[2]))
+        try:
+            sys.exit(run_worker(sys.argv[2]))
+        finally:
+            try:
+                start_waiting()  # also after a crash: the next download still starts
+            except Exception as e:
+                log(f"couldn't start the next download: {e!r}")
     if len(sys.argv) == 2 and sys.argv[1] == "--forget-cloud":
         sys.exit(run_forget())
     serve()

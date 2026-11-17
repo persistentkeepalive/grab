@@ -28,7 +28,8 @@ def state(tmp_path, monkeypatch):
     st = tmp_path / "state"
     for name, value in {
         "STATE_DIR": st, "JOBS_DIR": st / "jobs", "COOKIES_DIR": st / "cookies", "LOG": st / "host.log",
-        "CLOUD_PATH": st / "cloud.json", "OUT_DIR": tmp_path / "out",
+        "CLOUD_PATH": st / "cloud.json", "SETTINGS_PATH": st / "settings.json",
+        "QUEUE_LOCK": st / "queue.lock", "OUT_DIR": tmp_path / "out",
         "CLOUD_POLL": 0.05,
     }.items():
         monkeypatch.setattr(gh, name, value)
@@ -785,7 +786,9 @@ def test_real_pause_resume_and_cancel_of_a_worker(fake, state, tmp_path):
     j = wait_for(lambda j: j["status"] == "paused")
     assert proc.wait(10) == 0 and j["cloud_ref"]["id"] == "c" * 40 and fake.deleted == []
 
-    proc = start()  # what Resume does
+    j.update(status="queued", pid=None)  # what Resume does: mark it, then a worker
+    gh.write_job(j, final=True)
+    proc = start()
     j = wait_for(lambda j: j["status"] == "running" and str(j.get("speed", "")).startswith("In your server"))
     assert fake.added == [MAGNET]  # not added a second time
     gh.request_stop(j, "cancel")

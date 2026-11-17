@@ -33,14 +33,16 @@ helper on your own computer.
 - **Full-size images.** Right-click an image to save the original, not the
   thumbnail.
 - **Fast file downloads.** Right-click a link to download it over 16
-  connections.
+  connections. Google Drive and MediaFire links give the file itself, not
+  the site's page.
 - **Torrents.** Right-click a magnet or `.torrent` link, paste one, or let
   Grab find every torrent on a page and tick the ones you want. Downloads
   stop when finished: no seeding. Slow at home? Let TorBox or your own
   server download magnet links and fetch them from there at full speed
   ([Cloud torrents](docs/cloud-torrents.md)).
 - **A real download list.** Progress, pause, resume after a reboot, retry,
-  and a notification when each download finishes.
+  and a notification when each download finishes. Three run at once (you
+  can change that); the rest wait their turn.
 - **Private by design.** No accounts, servers or tracking. Nothing leaves
   your computer except the download itself.
 

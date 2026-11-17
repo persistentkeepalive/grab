@@ -141,6 +141,20 @@
       </select>
       <div class="hint">Needed for private/age-gated videos (Instagram, Facebook…). <b>This browser</b> gives the site's cookies to the helper on this computer, and they're deleted when the download finishes. The others read that browser's cookie file. On Windows that only works for Firefox: Chrome, Edge, Brave and the rest lock and encrypt theirs.</div>
     </label>
+    <label>Downloads at once
+      <select id="parallel" disabled>
+        <option value="1">1</option>
+        <option value="2">2</option>
+        <option value="3">3</option>
+        <option value="4">4</option>
+        <option value="5">5</option>
+        <option value="6">6</option>
+        <option value="8">8</option>
+        <option value="10">10</option>
+        <option value="0">No limit</option>
+      </select>
+      <div class="hint" id="parallelHint">The rest wait their turn and start by themselves. Videos and torrents count too.</div>
+    </label>
     <fieldset class="cloud">
       <legend>Torrents</legend>
       <label>Download torrents
