@@ -98,7 +98,9 @@ def start_seeder(base, workdir):
                              f"--listen-port={swarm['seed_port']}", "--max-overall-upload-limit=1M", "--max-upload-limit=512K",
                              "--enable-dht=false", "--bt-enable-lpd=false", "--enable-peer-exchange=false",
                              "--console-log-level=warn", "--summary-interval=0", *files],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            # its own console: a re-install closes Grab's aria2c.exe with Ctrl-C
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -207,8 +209,12 @@ def nm(msg, timeout=30, env=None):
     once while the setup was replacing Grab's files)."""
     data = json.dumps(msg).encode()
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        # its own (hidden) console on Windows, as when the browser starts it:
+        # the setup closes Grab's programs by sending their console Ctrl-C,
+        # which would otherwise reach this script too (KeyboardInterrupt
+        # in the middle of the update test)
         p = subprocess.Popen(helper_cmd() + [ORIGIN], stdin=subprocess.PIPE, stdout=out, stderr=err,
-                             env=env)
+                             env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
             p.communicate(struct.pack("=I", len(data)) + data, timeout=timeout)
         except BaseException:  # the timeout, or Ctrl-C: never leave it running
