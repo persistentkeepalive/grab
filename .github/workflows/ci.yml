@@ -249,13 +249,18 @@ jobs:
           if (-not (Test-Path "$app\state\jobs")) { throw 'uninstall removed the download list (state\jobs)' }
           'uninstalled; state\ kept'
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # Stored only for a release, or a run started by hand (Actions → Build
+      # and test → Run workflow) to try the package. The free plan's 500 MB of
+      # artifact storage is counted over the whole month: keeping both
+      # packages from every push used it up within days (2026-11), and then no
+      # release could be published until the month reset.
+      - if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Grab-Setup-${{ steps.version.outputs.version }}
           path: dist/Grab-Setup-*.exe
-          # the release job takes them in the same run; a few days is enough to
-          # try a branch's build by hand, and keeps the storage quota free
-          retention-days: 5
+          # the release job takes them in the same run and deletes them
+          retention-days: 1
 
   # the Linux download, and the helper tested on Linux
   packages:
@@ -302,13 +307,18 @@ jobs:
           GRAB_TEST_TARBALL: ${{ github.workspace }}/dist/grab-${{ steps.version.outputs.version }}-linux.tar.gz
         run: python3 tests/e2e_helper.py python3 "$HOME/.local/share/grab/grab_host.py"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # Stored only for a release, or a run started by hand (Actions → Build
+      # and test → Run workflow) to try the package. The free plan's 500 MB of
+      # artifact storage is counted over the whole month: keeping both
+      # packages from every push used it up within days (2026-11), and then no
+      # release could be published until the month reset.
+      - if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: grab-${{ steps.version.outputs.version }}-linux
           path: dist/*
-          # the release job takes them in the same run; a few days is enough to
-          # try a branch's build by hand, and keeps the storage quota free
-          retention-days: 5
+          # the release job takes them in the same run and deletes them
+          retention-days: 1
 
   # a tag vX.Y.Z: one release with the Windows setup and the Linux package
   release:
@@ -317,6 +327,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write      # create the release
+      actions: write       # delete this run's artifacts once published
       id-token: write      # sign the build provenance
       attestations: write  # store it
     steps:
@@ -361,3 +372,12 @@ jobs:
           EOF
           ls -l dist
           gh release create "$TAG" dist/* --title "Grab $TAG" --notes-file notes.md
+      # the release has its own copies; only after it's published, so a failed
+      # publish can be re-run with the artifacts still there
+      - name: Free the artifact storage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].id'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
