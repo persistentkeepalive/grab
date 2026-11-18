@@ -77,7 +77,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, python: '3.8' }
+          # Ubuntu 26.04 has no Python 3.8 for setup-python; 24.04 still does
+          - { os: ubuntu-24.04, python: '3.8' }
           - { os: ubuntu-latest, python: '3.13' }
           - { os: windows-latest, python: '3.12' }
     runs-on: ${{ matrix.os }}
