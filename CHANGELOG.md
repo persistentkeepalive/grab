@@ -2,7 +2,7 @@
 
 What changed in each release of Grab. The newest is at the top.
 
-## Unreleased
+## 0.4.3 (2026-11-18)
 
 ### Audio, like voice messages in chats
 - **Grab notices audio a page plays**, such as a voice message in a web
