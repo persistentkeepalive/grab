@@ -196,7 +196,7 @@ def kill_tree(p):
         pass
 
 
-def nm(msg, timeout=30):
+def nm(msg, timeout=30, env=None):
     """One request to the helper, as the browser sends it. Its answer goes
     to files, not pipes: on Windows, subprocess.run() kills only cmd.exe on
     a timeout and then reads its pipes with no timeout at all, which waits
@@ -204,7 +204,8 @@ def nm(msg, timeout=30):
     once while the setup was replacing Grab's files)."""
     data = json.dumps(msg).encode()
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        p = subprocess.Popen(helper_cmd() + [ORIGIN], stdin=subprocess.PIPE, stdout=out, stderr=err)
+        p = subprocess.Popen(helper_cmd() + [ORIGIN], stdin=subprocess.PIPE, stdout=out, stderr=err,
+                             env=env)
         try:
             p.communicate(struct.pack("=I", len(data)) + data, timeout=timeout)
         except BaseException:  # the timeout, or Ctrl-C: never leave it running
@@ -304,6 +305,22 @@ def main():
     r = nm({**stream, "headers": {**PLAYER, "Origin": "https://player.example\r\nX-Evil: 1"}})
     j = wait(r["id"], {"done", "error"}, timeout=120)
     check("Origin" not in (j.get("headers") or {}) and j["status"] == "error", f"header with a line break dropped ({j.get('headers')})")
+
+    # 4b2. a download folder chosen in Settings (without GRAB_OUT_DIR, which
+    # would win over it)
+    chosen = Path(tempfile.mkdtemp(prefix="grab-chosen-"))
+    plain = {k: v for k, v in os.environ.items() if k != "GRAB_OUT_DIR"}
+    check(nm({"cmd": "set_out_dir", "path": str(chosen)}, env=plain).get("ok"), "a download folder can be chosen")
+    ping = nm({"cmd": "ping"}, env=plain)
+    check(ping.get("outDirSource") == "custom" and Path(ping.get("outDir", "")) == chosen, f"the helper uses it: {ping.get('outDir')}")
+    r = nm({"cmd": "start", "kind": "file", "url": base + "/small.bin", "page": base + "/", "out": "chosen-name.bin"}, env=plain)
+    j = wait(r["id"], {"done", "error"})
+    check(j["status"] == "done" and Path(j.get("file") or "").parent == chosen and Path(j["file"]).name == "chosen-name.bin"
+          and same_file(j["file"], SMALL), f"the download lands there, under its chosen name ({j.get('file')})")
+    check(not nm({"cmd": "set_out_dir", "path": str(chosen / "missing")}, env=plain).get("ok"), "a folder that doesn't exist is refused")
+    check(nm({"cmd": "set_out_dir", "path": None}, env=plain).get("ok")
+          and nm({"cmd": "ping"}, env=plain).get("outDirSource") == "default", "back to the default folder")
+    shutil.rmtree(chosen, ignore_errors=True)
 
     # 4c. a video a site serves through a script: yt-dlp refuses the .php
     # name, the server says video/mp4, so Grab downloads it directly

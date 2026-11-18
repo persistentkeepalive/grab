@@ -4,6 +4,16 @@ What changed in each release of Grab. The newest is at the top.
 
 ## Unreleased
 
+### Choose where downloads go
+- **Settings → Save downloads to:** pick a folder (**Choose…** opens the
+  system's folder dialog, or type it and press **Save**), or go back to
+  Downloads/Grabbed. Videos, files, torrents and full-size images all go
+  there, and **Open folder** opens it. Full-size images are then saved by
+  Grab's helper, since browsers only let extensions save inside the
+  browser's own download folder.
+- A chosen folder that isn't there (an unplugged drive) isn't forgotten:
+  Grab uses Downloads/Grabbed until it's back, and Settings says so.
+
 ### Updates from the popup
 - **Grab tells you when a new version is out** and installs it for you: a
   blue dot appears on its toolbar icon, a notification says so once per new

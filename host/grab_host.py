@@ -81,7 +81,66 @@ else:
 
 JOBS_DIR = STATE_DIR / "jobs"
 COOKIES_DIR = STATE_DIR / "cookies"
-OUT_DIR = Path(os.environ.get("GRAB_OUT_DIR", DOWNLOADS / "Grabbed"))
+SETTINGS_PATH = STATE_DIR / "settings.json"  # the helper's own settings: the download folder, downloads at once
+DEFAULT_OUT_DIR = DOWNLOADS / "Grabbed"
+
+
+def read_settings():
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            s = json.load(f)
+        return s if isinstance(s, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def update_settings(**changes):
+    """Change some settings and keep the rest (None removes one). False when
+    they couldn't be saved. Under the queue's lock: each popup request is its
+    own process, and two saving at once would each drop the other's change."""
+    with queue_lock() as lock:  # waits out one a killed process left
+        if not lock.held:
+            return False
+        s = read_settings()
+        for k, v in changes.items():
+            if v is None:
+                s.pop(k, None)
+            else:
+                s[k] = v
+        tmp = SETTINGS_PATH.with_suffix(f".{os.getpid()}.tmp")
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(s), encoding="utf-8")
+        except OSError as e:  # a full disk, a read-only folder
+            log(f"couldn't save settings: {e!r}")
+            drop(tmp)
+            return False
+        for _ in range(40):
+            try:
+                os.replace(tmp, SETTINGS_PATH)
+                return True
+            except PermissionError:  # Windows: another process reading it
+                time.sleep(0.05)
+        drop(tmp)
+        return False
+
+
+def resolve_out_dir():
+    """Where downloads go, and why: GRAB_OUT_DIR (tests, scripts) > the folder
+    chosen in Settings, while it exists and can be written to > Downloads/Grabbed.
+    A chosen folder that's gone (an unplugged drive) falls back, it isn't lost."""
+    if os.environ.get("GRAB_OUT_DIR"):
+        return Path(os.environ["GRAB_OUT_DIR"]), "env"
+    chosen = read_settings().get("out_dir")
+    if isinstance(chosen, str) and chosen:
+        p = Path(chosen)
+        if p.is_absolute() and p.is_dir() and os.access(p, os.W_OK):
+            return p, "custom"
+        return DEFAULT_OUT_DIR, "missing"
+    return DEFAULT_OUT_DIR, "default"
+
+
+OUT_DIR, OUT_DIR_SOURCE = resolve_out_dir()
 LOG = STATE_DIR / "host.log"
 LOG_MAX = 1024 * 1024  # then host.log becomes host.log.1, replacing the last one
 
@@ -336,20 +395,10 @@ def kill_tree(proc):
 # and the popup's list as a safety net) calls start_waiting(), under a lock
 # file, since those are separate processes.
 
-SETTINGS_PATH = STATE_DIR / "settings.json"
 QUEUE_LOCK = STATE_DIR / "queue.lock"
 PARALLEL_DEFAULT = 3
 PARALLEL_MAX = 10  # 0 is "no limit"
 STARTING_GRACE = 30  # a spawned worker not alive yet still holds its slot this long
-
-
-def read_settings():
-    try:
-        with open(SETTINGS_PATH, encoding="utf-8") as f:
-            s = json.load(f)
-        return s if isinstance(s, dict) else {}
-    except (OSError, ValueError):
-        return {}
 
 
 def parallel_limit():
@@ -363,19 +412,7 @@ def cmd_queue(msg):
         n = msg["parallel"]
         if not (isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= PARALLEL_MAX):
             return {"ok": False, "error": f"parallel must be 0 (no limit) to {PARALLEL_MAX}"}
-        s = read_settings()
-        s["parallel"] = n
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = SETTINGS_PATH.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(s), encoding="utf-8")
-        for _ in range(40):
-            try:
-                os.replace(tmp, SETTINGS_PATH)
-                break
-            except PermissionError:  # Windows: a worker reading it
-                time.sleep(0.05)
-        else:
-            drop(tmp)
+        if not update_settings(parallel=n):
             return {"ok": False, "error": "couldn't save the setting, try again"}
         start_waiting()  # a higher limit starts waiting downloads now
     return {"ok": True, "parallel": parallel_limit()}
@@ -508,6 +545,9 @@ def cmd_ping(_msg):
         "aria2": bool(which("aria2c")),
         "ffmpeg": bool(which("ffmpeg")),
         "outDir": str(OUT_DIR),
+        # default | custom (chosen in Settings) | missing (chosen, but gone) | env (GRAB_OUT_DIR)
+        "outDirSource": OUT_DIR_SOURCE,
+        "outDirChosen": read_settings().get("out_dir"),
         "platform": "windows" if WINDOWS else "linux",
     }
 
@@ -547,6 +587,9 @@ def cmd_start(msg):
     job = {
         "id": uuid.uuid4().hex[:12],
         "kind": kind,
+        # the folder chosen now: a paused download resumes where it started,
+        # even if the setting changes in between
+        "out_dir": str(OUT_DIR),
         "url": url,
         "page": page,
         "title": str(msg.get("title") or (torrent_title(url) if kind == "torrent" else ""))[:200],
@@ -569,6 +612,9 @@ def cmd_start(msg):
         "queued_at": time.time(),
         "ended": None,
     }
+    if kind == "file" and isinstance(msg.get("out"), str) and msg["out"].strip():
+        # a name the extension chose (a full-size image's); a name, never a path
+        job["out"] = safe_name(msg["out"], "download")
     if cookies == THIS_BROWSER:
         write_cookie_file(job["id"], msg.get("cookieJar"))
     enqueue(job)
@@ -743,6 +789,93 @@ def cmd_open(msg):
     subprocess.Popen([opener, str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
     return {"ok": True}
+
+
+# ---------- the download folder ----------
+
+def writable_dir(path):
+    """An existing absolute folder this user can create files in (tried for
+    real: os.access can't see Windows' access rules)."""
+    import tempfile
+    p = Path(path)
+    if not p.is_absolute() or not p.is_dir():
+        return False
+    try:
+        with tempfile.NamedTemporaryFile(dir=p, prefix=".grab-write-test-"):
+            pass
+        return True
+    except OSError:
+        return False
+
+
+def save_out_dir(path):
+    """Remember `path` as the download folder (None: back to the default).
+    False when it couldn't be saved."""
+    return update_settings(out_dir=None if path is None else str(Path(path)))
+
+
+def cmd_set_out_dir(msg):
+    path = msg.get("path")
+    if path is None:
+        if not save_out_dir(None):
+            return {"ok": False, "error": "Couldn't save the setting, try again."}
+        return {"ok": True, "outDir": str(DEFAULT_OUT_DIR)}
+    if not isinstance(path, str) or not path.strip() or len(path) > 1000 or "\0" in path:
+        return {"ok": False, "error": "That isn't a folder path."}
+    path = os.path.expanduser(path.strip())
+    if not Path(path).is_absolute():
+        return {"ok": False, "error": "Use a full path, like D:\\Videos." if WINDOWS else "Use a full path, like ~/Videos."}
+    if not Path(path).is_dir():
+        return {"ok": False, "error": "That folder doesn't exist."}
+    if not writable_dir(path):
+        return {"ok": False, "error": "Grab can't save files in that folder."}
+    if not save_out_dir(path):
+        return {"ok": False, "error": "Couldn't save the setting, try again."}
+    return {"ok": True, "outDir": str(Path(path))}
+
+
+WINDOWS_FOLDER_PICKER = r"""
+Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.FolderBrowserDialog
+$d.Description = 'Where should Grab save downloads?'
+$d.ShowNewFolderButton = $true
+if ($env:GRAB_CURRENT -and (Test-Path -LiteralPath $env:GRAB_CURRENT)) { $d.SelectedPath = $env:GRAB_CURRENT }
+$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $d.SelectedPath }
+"""
+
+
+def pick_folder():
+    """Ask with the system's folder dialog. The chosen path, "" if cancelled,
+    None if there's no dialog to show (Linux without zenity or kdialog)."""
+    env = dict(os.environ, GRAB_CURRENT=str(OUT_DIR))
+    if WINDOWS:
+        cmd = ["powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS_FOLDER_PICKER]
+    elif shutil.which("zenity"):
+        cmd = ["zenity", "--file-selection", "--directory", "--title=Where should Grab save downloads?",
+               f"--filename={OUT_DIR}/"]
+    elif shutil.which("kdialog"):
+        cmd = ["kdialog", "--getexistingdirectory", str(OUT_DIR), "--title", "Where should Grab save downloads?"]
+    else:
+        return None
+    r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                       text=True, encoding="utf-8", errors="replace", timeout=900, creationflags=NO_WINDOW)
+    return r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else ""
+
+
+def cmd_pick_out_dir(_msg):
+    """The folder dialog, then the same checks as typing a path. Saves the
+    choice itself: the popup may have closed while the dialog was open."""
+    try:
+        path = pick_folder()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"ok": False, "error": f"Couldn't open a folder dialog ({type(e).__name__}); type the folder instead."}
+    if path is None:
+        return {"ok": False, "error": "No folder dialog here (install zenity or kdialog); type the folder instead."}
+    if not path:
+        return {"ok": True, "cancelled": True, "outDir": str(OUT_DIR)}
+    return cmd_set_out_dir({"path": path})
 
 
 # ---------- updating Grab itself ----------
@@ -1009,7 +1142,8 @@ def run_update():
 COMMANDS = {"ping": cmd_ping, "start": cmd_start, "list": cmd_list, "cancel": cmd_cancel,
             "pause": cmd_pause, "resume": cmd_resume, "clear": cmd_clear, "open": cmd_open,
             "queue": cmd_queue, "update_check": cmd_update_check, "update_status": cmd_update_status,
-            "update_install": cmd_update_install}
+            "update_install": cmd_update_install,
+            "set_out_dir": cmd_set_out_dir, "pick_out_dir": cmd_pick_out_dir}
 
 
 def read_message():
@@ -1053,6 +1187,15 @@ YTDLP_FILE = re.compile(r"^GRABFILE\s+(.+)$")
 YTDLP_TITLE = re.compile(r"^GRABTITLE\s+(.+)$")
 ARIA_PROGRESS = re.compile(r"\((\d+)%\).*?DL:(\S+?)(?:\s+ETA:(\S+?))?\]")
 ARIA_DONE = re.compile(r"Download complete:\s*(.+)$")
+
+
+def job_out_dir(job):
+    """The folder this job was started with, while it's still there (an
+    unplugged drive: the current one instead)."""
+    d = job.get("out_dir")
+    if isinstance(d, str) and d and Path(d).is_absolute() and Path(d).is_dir():
+        return Path(d)
+    return OUT_DIR
 
 
 def job_temp_dir(job):
@@ -2686,6 +2829,9 @@ def run_worker(path):
         job["pid"] = os.getpid()
         job["status"] = "running"
         write_job(job, final=True)
+    # one job per worker process: everything below saves into its folder
+    global OUT_DIR
+    OUT_DIR = job_out_dir(job)
     # yt-dlp spends a few seconds on extraction (and YouTube's JS challenge)
     # before the first progress line; say so instead of a bare "Working…"
     job["speed"] = {"video": "Fetching video info…", "torrent": "Finding peers…"}.get(job["kind"], "Connecting…")

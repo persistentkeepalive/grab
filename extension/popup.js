@@ -523,6 +523,41 @@ async function checkSiteAccess() {
   };
 }
 
+// ---------- the download folder ----------
+
+function showOutDir(ping) {
+  $('outDir').value = ping.outDirSource === 'missing' ? (ping.outDirChosen || '') : ping.outDir;
+  $('outDirReset').textContent = ping.platform === 'windows' ? 'Use Downloads\\Grabbed' : 'Use Downloads/Grabbed';
+  $('outDirHint').textContent = {
+    env: 'Set by the GRAB_OUT_DIR environment variable; remove it to choose a folder here.',
+    missing: `That folder isn't available right now (an unplugged drive?), so Grab saves to ${ping.outDir}. It goes back to it when the folder's there.`,
+  }[ping.outDirSource] || 'Videos, files, torrents and full-size images go here.';
+  const locked = ping.outDirSource === 'env';
+  for (const id of ['outDir', 'outDirPick', 'outDirSave', 'outDirReset']) $(id).disabled = locked;
+}
+
+async function outDirChanged(res) {
+  if (!res || !res.ok) {
+    notice((res && res.error) || 'Couldn\'t change the folder.');
+    return;
+  }
+  if (res.cancelled) return;
+  const ping = await checkHelper();  // "Saving to …" and the field
+  if (ping) showOutDir(ping);
+}
+
+$('outDirPick').onclick = async () => {
+  $('outDirPick').disabled = true;
+  // the folder dialog opens outside the browser; the helper saves the
+  // choice itself, even if this popup closes meanwhile
+  try { await outDirChanged(await native({ cmd: 'pick_out_dir' })); } finally { $('outDirPick').disabled = false; }
+};
+$('outDirSave').onclick = async () => outDirChanged(await native({ cmd: 'set_out_dir', path: $('outDir').value }));
+$('outDir').addEventListener('keydown', async (e) => {
+  if (e.key === 'Enter') outDirChanged(await native({ cmd: 'set_out_dir', path: $('outDir').value }));
+});
+$('outDirReset').onclick = async () => outDirChanged(await native({ cmd: 'set_out_dir', path: null }));
+
 // ---------- updating Grab ----------
 
 const IS_FIREFOX = ext.runtime.getURL('').startsWith('moz-extension:');
@@ -634,6 +669,7 @@ async function checkForUpdate() {
   const helper = await checkHelper();
   if (helper && catchUp(helper.version)) return;
   if (helper) {
+    showOutDir(helper);
     loadCloud();
     loadQueue();
     poll();
