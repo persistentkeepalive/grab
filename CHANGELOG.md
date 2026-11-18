@@ -4,6 +4,18 @@ What changed in each release of Grab. The newest is at the top.
 
 ## Unreleased
 
+### Audio, like voice messages in chats
+- **Grab notices audio a page plays**, such as a voice message in a web
+  chat or a podcast episode, when it's played through a media element
+  (sound effects pages load from scripts are left out). Before, it only
+  looked for videos.
+- **"On this tab"** at the top of the popup's Downloads lists what the
+  current tab played (audio, video files and streams), each with
+  **Download**. Play the voice message, click Grab's icon, press Download.
+  The file is named after the page, keeps its real type (OGG, MP3, WEBM...),
+  and goes out with the player's headers, like other detected streams.
+- **Right-click an audio player → Download this audio.**
+
 ### Choose where downloads go
 - **Settings → Save downloads to:** pick a folder (**Choose…** opens the
   system's folder dialog, or type it and press **Save**), or go back to

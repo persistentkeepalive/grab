@@ -182,6 +182,7 @@ reload your tabs. Firefox doesn't show an extension ID; it uses
 | To… | Do this |
 |---|---|
 | Download a video | Hover over it → **Download** (top-right corner) → pick a quality, or **Audio only (MP3)** |
+| Download a voice message or other audio (a web chat, a podcast) | Play it, click the Grab icon → **On this tab** → **Download**. Or right-click an audio player → **Download this audio** |
 | Save a full-size image | Right-click it → **Save full-size image** |
 | Download a big file fast | Right-click the link → **Download link (fast, 16 connections)** |
 | Download the video on a page | Right-click the page → **Download video on this page** |
