@@ -106,8 +106,13 @@ on `main` and release tags:
   and 3.13 (Linux) and 3.12 (Windows, as Grab-Setup bundles). **`browser`:**
   the torrent scanner in headless Chrome.
 
-The built files are under each run's **Artifacts**. All of these jobs are
-checks a pull request needs to pass.
+The built files are kept as the run's **Artifacts** only for a release tag
+or a run started by hand (**Actions → Build and test → Run workflow**, for
+a branch whose package you want to try), for one day; a release deletes them
+once it's published. The free plan's 500 MB of artifact storage is counted
+over the whole month, and keeping them from every push used it up, which
+blocked releases until the month reset. All of these jobs are checks a pull
+request needs to pass.
 
 `.github/workflows/security.yml` runs on every pull request, on `main` and
 weekly:
