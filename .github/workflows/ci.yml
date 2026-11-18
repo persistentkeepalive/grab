@@ -77,7 +77,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, python: '3.8' }
+          # Ubuntu 26.04 has no Python 3.8 for setup-python; 24.04 still does
+          - { os: ubuntu-24.04, python: '3.8' }
           - { os: ubuntu-latest, python: '3.13' }
           - { os: windows-latest, python: '3.12' }
     runs-on: ${{ matrix.os }}
@@ -87,6 +88,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+      # the cloud torrent tests fetch from a local server with the real aria2
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q aria2
       - run: python -m pip install pytest==8.3.5
       - run: python -m pytest -v
 
@@ -243,6 +247,9 @@ jobs:
         with:
           name: Grab-Setup-${{ steps.version.outputs.version }}
           path: dist/Grab-Setup-*.exe
+          # the release job takes them in the same run; a few days is enough to
+          # try a branch's build by hand, and keeps the storage quota free
+          retention-days: 5
 
   # the Linux download, and the helper tested on Linux
   packages:
@@ -293,6 +300,9 @@ jobs:
         with:
           name: grab-${{ steps.version.outputs.version }}-linux
           path: dist/*
+          # the release job takes them in the same run; a few days is enough to
+          # try a branch's build by hand, and keeps the storage quota free
+          retention-days: 5
 
   # a tag vX.Y.Z: one release with the Windows setup and the Linux package
   release:

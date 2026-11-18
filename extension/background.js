@@ -497,7 +497,14 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return { ...(await getSettings()), windows: await isWindows() };
       case 'grabTorrent': // popup: a pasted magnet or .torrent link, or one found on a page
         return startTorrent({ url: String(msg.url || '').trim(), page: typeof msg.page === 'string' ? msg.page : undefined });
-      case 'native': // popup passthrough: ping / list / cancel / clear / open
+      case 'native': // popup passthrough: ping / list / cancel / clear / open / updates / cloud / queue
+        // the cloud settings hold an API key and a password, and settings are
+        // the user's to change: the popup only, never a content script
+        // running inside a web page
+        if (msg.msg && ['cloud', 'queue'].includes(msg.msg.cmd)) {
+          if (sender.tab || sender.id !== ext.runtime.id) return { ok: false, error: 'not allowed' };
+          return native(msg.msg);
+        }
         if (!['ping', 'list', 'cancel', 'pause', 'resume', 'clear', 'open',
           'update_check', 'update_status', 'update_install', 'set_out_dir', 'pick_out_dir'].includes(msg.msg && msg.msg.cmd)) {
           return { ok: false, error: 'not allowed' };

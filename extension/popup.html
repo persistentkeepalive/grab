@@ -68,13 +68,18 @@
   .field { margin-top: 12px; }
   #outDirSave { flex: 1; }
   .row { display: flex; gap: 6px; margin-top: 8px; }
-  input[type="text"], select, textarea { font: inherit; color: var(--fg); background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
-  input[type="text"]:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 0; border-color: var(--accent); }
+  input[type="text"], input[type="password"], select, textarea { font: inherit; color: var(--fg); background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+  input[type="text"]:focus, input[type="password"]:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 0; border-color: var(--accent); }
   .row input { flex: 1; min-width: 0; }
   select, textarea { width: 100%; margin-top: 4px; }
   textarea { height: 80px; resize: vertical; font-family: ui-monospace, monospace; font-size: 12px; }
   input[type="checkbox"] { accent-color: var(--accent); }
   .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  fieldset.cloud { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px 10px; margin: 10px 0; }
+  fieldset.cloud legend { color: var(--muted); padding: 0 4px; }
+  fieldset.cloud label input { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; }
+  .hint.bad { color: var(--bad); }
+  .job .note { color: var(--muted); font-size: 12px; margin-top: 4px; word-break: break-word; }
   .found-head { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--muted); font-size: 12px; }
   .found-head .grow { flex: 1; }
   .found-head button { padding: 1px 8px; font-size: 12px; }
@@ -159,6 +164,51 @@
       </select>
       <div class="hint">Needed for private/age-gated videos (Instagram, Facebook…). <b>This browser</b> gives the site's cookies to the helper on this computer, and they're deleted when the download finishes. The others read that browser's cookie file. On Windows that only works for Firefox: Chrome, Edge, Brave and the rest lock and encrypt theirs.</div>
     </label>
+    <label>Downloads at once
+      <select id="parallel" disabled>
+        <option value="1">1</option>
+        <option value="2">2</option>
+        <option value="3">3</option>
+        <option value="4">4</option>
+        <option value="5">5</option>
+        <option value="6">6</option>
+        <option value="8">8</option>
+        <option value="10">10</option>
+        <option value="0">No limit</option>
+      </select>
+      <div class="hint" id="parallelHint">The rest wait their turn and start by themselves. Videos and torrents count too.</div>
+    </label>
+    <fieldset class="cloud">
+      <legend>Torrents</legend>
+      <label>Download torrents
+        <select id="cloudProvider">
+          <option value="">On this computer (peer-to-peer)</option>
+          <option value="torbox">Through TorBox (cloud service)</option>
+          <option value="rqbit">Through my own rqbit server</option>
+        </select>
+      </label>
+      <div id="cloudTorbox" hidden>
+        <label>TorBox API key
+          <input type="password" id="torboxKey" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="hint">From torbox.app → Settings → API key. Popular torrents are usually ready at once; the free plan takes one torrent at a time, up to its size limit.</div>
+      </div>
+      <div id="cloudRqbit" hidden>
+        <label>Server address
+          <input type="text" id="rqbitUrl" placeholder="https://torrents.example.com" autocomplete="off" spellcheck="false">
+        </label>
+        <label>Username
+          <input type="text" id="rqbitUser" autocomplete="off" spellcheck="false">
+        </label>
+        <label>Password
+          <input type="password" id="rqbitPass" autocomplete="off">
+        </label>
+        <div class="hint">See docs/cloud-torrents.md for setting one up. Use https:// unless the server is on your own network or VPN: over plain http:// the password travels unencrypted.</div>
+      </div>
+      <div class="row"><button id="cloudSave" class="primary">Save</button><button id="cloudTest">Test</button></div>
+      <div class="hint" id="cloudStatus" role="status"></div>
+      <div class="hint">Magnet links are downloaded there first, then fetched here at full speed, and removed from there once Grab has them. If the service refuses one or it gets nowhere for 10 minutes, Grab downloads it peer-to-peer instead. Links to .torrent files always go peer-to-peer: they may come from a private tracker. The key and password stay with the helper on this computer.</div>
+    </fieldset>
     <label>Never show the button on (one domain per line)
       <textarea id="blocklist" spellcheck="false"></textarea>
       <div class="hint">Subdomains included. Reload open tabs after changing.</div>

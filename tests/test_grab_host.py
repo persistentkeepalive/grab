@@ -27,10 +27,12 @@ def state(tmp_path, monkeypatch):
         "STATE_DIR": st, "JOBS_DIR": st / "jobs", "COOKIES_DIR": st / "cookies", "LOG": st / "host.log",
         "IMPERSONATE_CHECK": st / "impersonate.json", "YTDLP_UPDATE_STAMP": st / "ytdlp-update",
         "YTDLP_UPDATE_LOCK": st / "ytdlp-updating", "OUT_DIR": tmp_path / "out",
+        "CLOUD_PATH": st / "cloud.json", "SETTINGS_PATH": st / "settings.json",
+        "QUEUE_LOCK": st / "queue.lock",
         "UPDATE_CHECK": st / "update-check.json", "UPDATE_STATUS": st / "update.json",
         "UPDATE_DIR": st / "updates", "UPDATE_LOG": st / "update-setup.log",
         "INSTALL_INFO": tmp_path / "share" / "install.json",
-        "SETTINGS_FILE": st / "settings.json", "DEFAULT_OUT_DIR": tmp_path / "Downloads" / "Grabbed",
+        "DEFAULT_OUT_DIR": tmp_path / "Downloads" / "Grabbed",
     }.items():
         monkeypatch.setattr(gh, name, value)
     return st
@@ -343,7 +345,7 @@ def test_retry_as_direct_file(monkeypatch, state):
     assert gh.retry_as_direct_file(job, REFUSED) is True
     assert job["kind"] == "file" and job["out"] == "A nice video _ Site.mp4" and job["status"] == "queued"
     assert job["cookies"] == ""  # aria2 can't read a browser's cookie file
-    assert started == [job]
+    assert [j["id"] for j in started] == [job["id"]]  # its turn at once: its own slot just freed
     assert json.loads(gh.job_path(job["id"]).read_text(encoding="utf-8"))["out"] == "A nice video _ Site.mp4"
 
 
@@ -971,3 +973,74 @@ def test_start_file_with_a_chosen_name(no_spawn):
     assert not any(c in job["out"] for c in "/\\:") and not job["out"].startswith(".")
     r = gh.cmd_start({"kind": "video", "url": "https://v.example/x", "out": "ignored.mp4"})
     assert "out" not in json.loads(gh.job_path(r["id"]).read_text(encoding="utf-8"))
+
+
+def test_folder_and_queue_settings_keep_each_other(tmp_path, monkeypatch):
+    # both live in settings.json: saving one never drops the other
+    monkeypatch.setattr(gh, "start_waiting", lambda wait=None: None)
+    assert gh.save_out_dir(str(tmp_path))
+    assert gh.cmd_queue({"parallel": 5})["ok"]
+    assert gh.read_settings() == {"out_dir": str(tmp_path), "parallel": 5}
+    assert gh.save_out_dir(None)
+    assert gh.read_settings() == {"parallel": 5}
+
+
+def test_a_setting_that_cant_be_saved_says_so(tmp_path, monkeypatch):
+    def locked(src, dst):
+        raise PermissionError(13, "in use")
+    monkeypatch.setattr(gh.os, "replace", locked)
+    monkeypatch.setattr(gh.time, "sleep", lambda s: None)
+    r = gh.cmd_set_out_dir({"path": str(tmp_path)})
+    assert r["ok"] is False and "try again" in r["error"]
+    assert not gh.SETTINGS_PATH.exists() and not list(gh.SETTINGS_PATH.parent.glob("settings.*.tmp"))
+
+
+def test_a_full_disk_while_saving_a_setting_says_so(monkeypatch):
+    real = Path.write_text
+
+    def full(self, *a, **k):
+        if self.name.startswith("settings."):
+            raise OSError(28, "No space left on device")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "write_text", full)
+    monkeypatch.setattr(gh, "start_waiting", lambda wait=None: None)
+    r = gh.cmd_queue({"parallel": 2})
+    assert r["ok"] is False and "try again" in r["error"]
+    assert not gh.QUEUE_LOCK.exists()  # the lock is let go
+
+
+def test_a_job_keeps_the_folder_it_started_in(tmp_path, monkeypatch, no_spawn):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    monkeypatch.setattr(gh, "OUT_DIR", first)
+    job = json.loads(gh.job_path(gh.cmd_start({"kind": "file", "url": "https://x.example/a.bin"})["id"])
+                     .read_text(encoding="utf-8"))
+    assert job["out_dir"] == str(first)
+    # the setting changes while it's paused: it resumes into the same folder
+    monkeypatch.setattr(gh, "OUT_DIR", second)
+    assert gh.job_out_dir(job) == first
+    # that folder is gone (an unplugged drive): the current one instead
+    first.rmdir()
+    assert gh.job_out_dir(job) == second
+    # jobs from before this version, and nonsense, use the current one
+    assert gh.job_out_dir({}) == second and gh.job_out_dir({"out_dir": "relative"}) == second
+
+
+def test_the_worker_saves_into_the_jobs_folder(tmp_path, monkeypatch, no_spawn):
+    started_in, now = tmp_path / "started-in", tmp_path / "now"
+    started_in.mkdir()
+    monkeypatch.setattr(gh, "OUT_DIR", started_in)
+    jid = gh.cmd_start({"kind": "file", "url": "https://x.example/a.bin"})["id"]
+    monkeypatch.setattr(gh, "OUT_DIR", now)  # the setting changed before it ran
+    seen = {}
+
+    def downloader(job, stop):
+        seen["dir"], seen["cmd"] = gh.OUT_DIR, gh.aria2_cmd(job)
+        return 0, []
+    monkeypatch.setattr(gh, "run_downloader", downloader)
+    monkeypatch.setattr(gh, "finish_job", lambda job, stop, rc, tail: rc)
+    monkeypatch.setattr(gh, "install_stop_handlers", lambda job, stop: None)
+    assert gh.run_worker(gh.job_path(jid)) == 0
+    assert seen["dir"] == started_in and str(started_in) in seen["cmd"]
+    assert not now.exists()
