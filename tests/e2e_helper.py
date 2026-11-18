@@ -186,13 +186,39 @@ def helper_cmd():
     return [str(Path(os.environ["LOCALAPPDATA"]) / "Grab" / "grab_host.bat")]
 
 
-def nm(msg, env=None):
+def kill_tree(p):
+    if os.name == "nt":
+        # grab_host.bat is cmd.exe running Python: end both, not just cmd.exe
+        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        p.kill()
+    try:
+        p.wait(10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def nm(msg, timeout=30, env=None):
+    """One request to the helper, as the browser sends it. Its answer goes
+    to files, not pipes: on Windows, subprocess.run() kills only cmd.exe on
+    a timeout and then reads its pipes with no timeout at all, which waits
+    for ever while the Python that cmd.exe started still holds them (seen
+    once while the setup was replacing Grab's files)."""
     data = json.dumps(msg).encode()
-    p = subprocess.run(helper_cmd() + [ORIGIN], input=struct.pack("=I", len(data)) + data,
-                       capture_output=True, timeout=30, env=env)
-    out = p.stdout
-    assert len(out) >= 4, f"no answer: {p.stderr.decode(errors='replace')[:500]}"
-    return json.loads(out[4:4 + struct.unpack("=I", out[:4])[0]])
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        p = subprocess.Popen(helper_cmd() + [ORIGIN], stdin=subprocess.PIPE, stdout=out, stderr=err,
+                             env=env)
+        try:
+            p.communicate(struct.pack("=I", len(data)) + data, timeout=timeout)
+        except BaseException:  # the timeout, or Ctrl-C: never leave it running
+            kill_tree(p)
+            raise
+        out.seek(0)
+        err.seek(0)
+        answer, problem = out.read(), err.read()
+    assert len(answer) >= 4, f"no answer: {problem.decode(errors='replace')[:500]}"
+    return json.loads(answer[4:4 + struct.unpack("=I", answer[:4])[0]])
 
 
 def job(jid):
@@ -297,16 +323,16 @@ def main():
     # would win over it)
     chosen = Path(tempfile.mkdtemp(prefix="grab-chosen-"))
     plain = {k: v for k, v in os.environ.items() if k != "GRAB_OUT_DIR"}
-    check(nm({"cmd": "set_out_dir", "path": str(chosen)}, plain).get("ok"), "a download folder can be chosen")
-    ping = nm({"cmd": "ping"}, plain)
+    check(nm({"cmd": "set_out_dir", "path": str(chosen)}, env=plain).get("ok"), "a download folder can be chosen")
+    ping = nm({"cmd": "ping"}, env=plain)
     check(ping.get("outDirSource") == "custom" and Path(ping.get("outDir", "")) == chosen, f"the helper uses it: {ping.get('outDir')}")
-    r = nm({"cmd": "start", "kind": "file", "url": base + "/small.bin", "page": base + "/", "out": "chosen-name.bin"}, plain)
+    r = nm({"cmd": "start", "kind": "file", "url": base + "/small.bin", "page": base + "/", "out": "chosen-name.bin"}, env=plain)
     j = wait(r["id"], {"done", "error"})
     check(j["status"] == "done" and Path(j.get("file") or "").parent == chosen and Path(j["file"]).name == "chosen-name.bin"
           and same_file(j["file"], SMALL), f"the download lands there, under its chosen name ({j.get('file')})")
-    check(not nm({"cmd": "set_out_dir", "path": str(chosen / "missing")}, plain).get("ok"), "a folder that doesn't exist is refused")
-    check(nm({"cmd": "set_out_dir", "path": None}, plain).get("ok")
-          and nm({"cmd": "ping"}, plain).get("outDirSource") == "default", "back to the default folder")
+    check(not nm({"cmd": "set_out_dir", "path": str(chosen / "missing")}, env=plain).get("ok"), "a folder that doesn't exist is refused")
+    check(nm({"cmd": "set_out_dir", "path": None}, env=plain).get("ok")
+          and nm({"cmd": "ping"}, env=plain).get("outDirSource") == "default", "back to the default folder")
     shutil.rmtree(chosen, ignore_errors=True)
 
     # 4c. a video a site serves through a script: yt-dlp refuses the .php

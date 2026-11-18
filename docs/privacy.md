@@ -8,11 +8,13 @@ and a helper program it talks to.
 
 | What | Where | For how long |
 |---|---|---|
-| Downloaded files | `Downloads/Grabbed` | Until you delete them |
-| The download list (name, address, progress, errors) | Windows: `%LOCALAPPDATA%\Grab\state\jobs`<br>Linux: `~/.local/state/grab/jobs` | Until you press **Clear finished** |
+| Downloaded files | `Downloads/Grabbed`, or the folder chosen in **Settings** | Until you delete them |
+| The download list (name, address, folder, progress, errors) | Windows: `%LOCALAPPDATA%\Grab\state\jobs`<br>Linux: `~/.local/state/grab/jobs` | Until you press **Clear finished** |
 | The helper's log | `host.log` in the same `state` folder | Up to about 1 MB, plus one older copy |
 | Settings (quality menu, login choice, blocked sites) | The browser's extension storage | Until you change them or remove Grab |
 | Streams detected in a tab, torrents found on a page | The browser's memory | Until the tab closes (streams) or an hour passes (torrents) |
+| The download folder, and how many downloads run at once | `settings.json` in the `state` folder | Until you change it |
+| Cloud torrent settings (TorBox API key, or your rqbit server's address, username and password) | `cloud.json` in the `state` folder, readable by your user only | Until you change them |
 | A site's cookies, only with **Use my browser login → This browser** | A file in the `state` folder only your user can read | Deleted when that download finishes or is cleared |
 
 The extension reads the pages you visit only to find videos, images and
@@ -33,6 +35,12 @@ small updates:
   torrent's own trackers; for magnet links also a list of public trackers,
   and the DHT network starting from `router.bittorrent.com` and
   `dht.transmissionbt.com`. Grab stops sharing once a download is done.
+- **Your cloud torrent service, only if you set one up** ([Cloud
+  torrents](cloud-torrents.md)). Magnet links go to TorBox
+  (`api.torbox.app`) or to your own rqbit server instead, which downloads
+  them, and Grab fetches the files from there. TorBox then knows what you
+  downloaded, as any such service does. Grab removes each torrent from the
+  service once it has the files.
 - **GitHub, once a day:**
   - the public tracker list, from `raw.githubusercontent.com/ngosang/trackerslist`
   - on Windows, the bundled yt-dlp checks GitHub for an update, as sites change often

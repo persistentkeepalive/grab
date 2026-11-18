@@ -86,6 +86,42 @@ magnet links only, never to a `.torrent` file, so a private tracker's torrent
 is never announced elsewhere. A plain **Download link** on a `.torrent` link
 saves the file and never joins a swarm.
 
+**Cloud torrents.** With a service set up in Settings, a magnet goes to TorBox
+or the user's own rqbit server first (`run_cloud` in the helper). The worker
+adds it, polls its progress, then fetches each finished file with aria2,
+handing the link and any password over in a file only the user can read,
+not on the command line. It then removes the torrent from the service. A
+refusal, a torrent that makes no progress for 10 minutes, or a service that
+can't be reached for 2 minutes turns the job back into a normal
+peer-to-peer one, with a note saying why. `.torrent` links never go to the
+cloud. See [Cloud torrents](cloud-torrents.md).
+
+**The queue.** At most `parallel` downloads (3 by default, in the helper's
+`settings.json`) run at once. A new, resumed or retried job is written as
+`queued` with `"waiting": true`, and `start_waiting()` starts waiting jobs,
+oldest first, while fewer than that hold a slot. It runs whenever a slot may
+have freed or a job was added: a worker ending (before yt-dlp's update),
+start, resume, the setting changing, and the popup's list as a safety net
+for a worker that crashed. Those are separate processes, so it runs under a
+lock file (`state/queue.lock`); a lock left by a killed process is taken over
+after 15 seconds, and nothing is started while someone else holds it. A
+worker claims its job under the same lock, and only one that is `queued`, no
+longer waiting and without a live worker, so a job cancelled while it waited
+never starts and two workers never run one job. After a restart nothing runs
+the queue until the popup lists the jobs.
+
+**Sites whose links aren't the file.** A Google Drive or MediaFire link opens
+the site's page about the file. For those, the worker asks the site first
+(`site_url`, again on every start) and gives aria2 the file's own address:
+Drive's file host with the virus-scan confirmation (following Drive's
+"Download anyway" form if it still shows one), a Doc's Office export, or the
+link behind MediaFire's download button (it expires within hours, so a
+resumed download gets a fresh one; aria2 carries on with the partial file).
+Those requests carry the job's cookies, to their own site only. Any finished
+file download that turns out to be a web page, though its name says it isn't
+one, is renamed to `<name>.html` (never over another file) and the job
+fails, saying why.
+
 ## The Windows setup
 
 `Grab-Setup-<version>.exe` (built from `windows/installer/`) installs for the
