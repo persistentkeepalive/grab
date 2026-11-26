@@ -6,6 +6,10 @@
 # A pushed tag vX.Y.Z (matching extension/manifest.json) also publishes both
 # as a GitHub release, with SHA256SUMS and build provenance.
 # Actions are pinned to commits; Dependabot proposes updates.
+# The Windows jobs (unit-windows, build) run only for a tag or a run started
+# by hand (Actions → Build and test → Run workflow): Windows minutes count
+# double on the free plan, and running them on every push used up the
+# month's minutes (2026-11). Pushes and pull requests get the Linux checks.
 name: Build and test
 
 on:
@@ -70,8 +74,8 @@ jobs:
           tar -xzf actionlint.tar.gz actionlint
           ./actionlint -color
 
-  # the helper's own logic, on the oldest and newest Python it supports, and
-  # on Windows with the version Grab-Setup bundles
+  # the helper's own logic, on the oldest and newest Python it supports
+  # (on Windows, with the version Grab-Setup bundles: unit-windows)
   unit:
     strategy:
       fail-fast: false
@@ -80,7 +84,6 @@ jobs:
           # Ubuntu 26.04 has no Python 3.8 for setup-python; 24.04 still does
           - { os: ubuntu-24.04, python: '3.8' }
           - { os: ubuntu-latest, python: '3.13' }
-          - { os: windows-latest, python: '3.12' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -91,6 +94,19 @@ jobs:
       # the cloud torrent tests fetch from a local server with the real aria2
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q aria2
+      - run: python -m pip install pytest==8.3.5
+      - run: python -m pytest -v
+
+  # the same tests on Windows, with the Python Grab-Setup bundles (see the top)
+  unit-windows:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
       - run: python -m pip install pytest==8.3.5
       - run: python -m pytest -v
 
@@ -129,7 +145,9 @@ jobs:
             grep -q '<title>PASS</title>' dom.html
           done
 
+  # Windows only for a tag or a run started by hand (see the top)
   build:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
