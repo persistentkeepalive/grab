@@ -2,7 +2,7 @@
 
 What changed in each release of Grab. The newest is at the top.
 
-## Unreleased
+## 0.4.5 (2026-12-06)
 
 ### Ads
 - **Grab no longer downloads an ad instead of the video.** On a player that
