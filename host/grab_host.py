@@ -1209,11 +1209,51 @@ def safe_name(title, fallback="video"):
 
 
 def output_template(job):
-    """Sniffed streams are named after the page (yt-dlp would say "master" or
-    "index"); the job id keeps two streams from one page apart."""
+    """The file is named after the video. Sniffed streams are named after the
+    page (yt-dlp would say "master" or "index"). A name that's already taken
+    gets a number when the file is moved into place (deliver_file)."""
     if not job.get("stream") or not job.get("title"):
-        return "%(title).150B [%(id)s].%(ext)s"
-    return safe_name(job["title"]).replace("%", "%%") + f" [{job['id'][:6]}].%(ext)s"
+        return "%(title).150B.%(ext)s"
+    return safe_name(job["title"]).replace("%", "%%") + ".%(ext)s"
+
+
+def job_done_dir(job):
+    # yt-dlp finishes into the job's own folder, never the download folder:
+    # it skips a video whose name is already there ("has already been
+    # downloaded") and reports the old file as if it were this download
+    return job_temp_dir(job) / "done"
+
+
+def free_path(folder, name):
+    """folder/name, or "name (2)", "name (3)"… if that's taken. The file is
+    created empty to claim the name, so two jobs can't pick the same one."""
+    p = Path(name)
+    stem, suffix = p.stem, p.suffix
+    for n in range(1, 10000):
+        dest = Path(folder) / (name if n == 1 else f"{stem} ({n}){suffix}")
+        try:
+            with open(dest, "xb"):
+                return dest
+        except FileExistsError:
+            continue
+    raise OSError(f"no free name for {name} in {folder}")
+
+
+def deliver_file(job):
+    """Move a finished video from the job's folder into the download folder
+    under a name nothing else has."""
+    src = Path(job["file"])
+    try:
+        src.relative_to(job_done_dir(job))
+    except ValueError:
+        return  # already in place (an older job)
+    dest = free_path(OUT_DIR, src.name)
+    try:
+        os.replace(src, dest)
+    except OSError:
+        dest.unlink(missing_ok=True)
+        raise
+    job["file"] = str(dest)
 
 
 # ---------- videos a site serves through a script ----------
@@ -1353,7 +1393,7 @@ def ytdlp_cmd(job):
            "--print", "after_move:GRABFILE %(filepath)s",
            # per-job temp dir: two jobs for the same video (e.g. video + audio)
            # must not share intermediate files, or one deletes the other's
-           "-P", str(OUT_DIR), "-P", f"temp:{job_temp_dir(job)}",
+           "-P", str(job_done_dir(job)), "-P", f"temp:{job_temp_dir(job)}",
            "-o", output_template(job)]
     if job["quality"] == "audio":
         cmd += ["-f", "ba/b", "-x", "--audio-format", "mp3"]
@@ -2967,7 +3007,14 @@ def finish_job(job, stop, rc, tail):
     if job["kind"] == "video":
         # only removes the dirs if empty: a paused or cancelled job's partial
         # files stay, so resume/retry can continue from them
-        for d in (job_temp_dir(job), job_temp_dir(job).parent):
+        if rc == 0 and not (stop.paused or stop.cancelled) and job.get("file"):
+            try:
+                deliver_file(job)
+            except OSError as e:
+                log(f"job {job['id']}: couldn't move {job['file']} into place: {e}")
+                rc = 1
+                tail = tail + [f"ERROR: couldn't move the finished file into {OUT_DIR}: {e}"]
+        for d in (job_done_dir(job), job_temp_dir(job), job_temp_dir(job).parent):
             try:
                 d.rmdir()
             except OSError:
