@@ -299,6 +299,13 @@ def main():
     r = nm({"cmd": "start", "kind": "video", "url": base + "/clip.mp4", "page": base + "/", "title": "clip"})
     j = wait(r["id"], {"done", "error"}, timeout=120)
     check(j["status"] == "done" and j.get("file") and same_file(j["file"], SMALL), f"yt-dlp job done ({j.get('error')})")
+    first = j["file"]
+    # the same video again: a second file next to the first, not the old one
+    r = nm({"cmd": "start", "kind": "video", "url": base + "/clip.mp4", "page": base + "/", "title": "clip"})
+    j = wait(r["id"], {"done", "error"}, timeout=120)
+    check(j["status"] == "done" and Path(first).exists() and Path(j["file"]) != Path(first)
+          and Path(j["file"]).name == Path(first).stem + " (2).mp4" and same_file(j["file"], SMALL),
+          f"a second download gets its own name ({first} -> {j.get('file')}, {j.get('error')})")
 
     # 4b. a detected stream whose host checks the player's headers
     stream = {"cmd": "start", "kind": "video", "url": base + "/guarded.mp4", "page": "https://player.example/e/abc",

@@ -160,13 +160,49 @@ def test_cookie_file_is_private():
 # ---------- file names ----------
 
 def test_output_template_for_known_sites():
-    assert gh.output_template({"stream": False, "title": "x", "id": "0123456789ab"}) == "%(title).150B [%(id)s].%(ext)s"
+    assert gh.output_template({"stream": False, "title": "x", "id": "0123456789ab"}) == "%(title).150B.%(ext)s"
 
 
 def test_output_template_for_streams_is_safe():
     t = gh.output_template({"stream": True, "title": 'a/b\\c:d*e?"f<g>h|i 100%\x01', "id": "0123456789ab"})
-    assert t == "a_b_c_d_e__f_g_h_i 100%%_ [012345].%(ext)s"
-    assert gh.output_template({"stream": True, "title": " .. ", "id": "0123456789ab"}).startswith("video [")
+    assert t == "a_b_c_d_e__f_g_h_i 100%%_.%(ext)s"
+    assert gh.output_template({"stream": True, "title": " .. ", "id": "0123456789ab"}) == "video.%(ext)s"
+
+
+def test_free_path_numbers_a_taken_name(tmp_path):
+    first = gh.free_path(tmp_path, "Clip.mp4")
+    assert first.name == "Clip.mp4" and first.exists()
+    assert gh.free_path(tmp_path, "Clip.mp4").name == "Clip (2).mp4"
+    assert gh.free_path(tmp_path, "Clip.mp4").name == "Clip (3).mp4"
+
+
+def test_deliver_file_never_replaces_an_existing_file(state):
+    job = {"id": "0123456789ab"}
+    old = gh.OUT_DIR / "Clip.mp4"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_bytes(b"old")
+    done = gh.job_done_dir(job)
+    done.mkdir(parents=True)
+    (done / "Clip.mp4").write_bytes(b"new")
+    job["file"] = str(done / "Clip.mp4")
+    gh.deliver_file(job)
+    assert Path(job["file"]) == gh.OUT_DIR / "Clip (2).mp4"
+    assert Path(job["file"]).read_bytes() == b"new" and old.read_bytes() == b"old"
+    assert not (done / "Clip.mp4").exists()
+
+
+def test_deliver_file_leaves_a_file_outside_the_job_alone(state):
+    f = gh.OUT_DIR / "elsewhere.mp4"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(b"x")
+    job = {"id": "0123456789ab", "file": str(f)}
+    gh.deliver_file(job)
+    assert job["file"] == str(f) and f.exists()
+
+
+def test_ytdlp_writes_into_the_job_folder(state):
+    cmd = gh.ytdlp_cmd(video_job())
+    assert cmd[cmd.index("-P") + 1] == str(gh.job_done_dir(video_job()))
 
 
 # ---------- yt-dlp ----------
