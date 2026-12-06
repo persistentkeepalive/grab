@@ -2,6 +2,19 @@
 
 What changed in each release of Grab. The newest is at the top.
 
+## 0.4.4 (2026-12-06)
+
+0.4.3 was never published as a release, so 0.4.4 also brings everything
+listed under 0.4.3 below.
+
+### File names
+- **Videos are named after their title**, without the id tag Grab used to
+  add (`Title.mp4`, not `Title [dQw4w9WgXcQ].mp4`).
+- **A download never reuses a file that's already there.** If the folder
+  already has a file with that name, the new one is saved as
+  `Title (2).mp4`. Before, Grab skipped the download and showed the old
+  file as the finished one.
+
 ## 0.4.3 (2026-11-18)
 
 ### Audio, like voice messages in chats
