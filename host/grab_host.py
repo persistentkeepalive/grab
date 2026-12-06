@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 # the release this helper belongs to; matches extension/manifest.json (a unit
 # test checks), so the popup can tell when one was updated without the other
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 
 WINDOWS = os.name == "nt"
 HOME = Path.home()
