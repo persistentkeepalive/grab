@@ -27,7 +27,9 @@ def main():
     shutil.copytree(src, dest)
 
     manifest.pop("key", None)  # Chromium's fixed ID; Firefox uses GECKO_ID
-    manifest["background"] = {"scripts": [manifest["background"]["service_worker"]]}
+    # pick.js is shared with the content script; Chrome's service worker
+    # loads it with importScripts, Firefox's background page from this list
+    manifest["background"] = {"scripts": ["pick.js", manifest["background"]["service_worker"]]}
     manifest["browser_specific_settings"] = {
         "gecko": {
             "id": GECKO_ID,

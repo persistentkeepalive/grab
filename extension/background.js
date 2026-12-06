@@ -7,6 +7,11 @@
 const ext = globalThis.browser && globalThis.browser.runtime ? globalThis.browser : globalThis.chrome;
 const IS_FIREFOX = ext.runtime.getURL('').startsWith('moz-extension:');
 
+// pick.js: which detected stream is the video (shared with content.js).
+// Firefox loads it before this file (background.scripts); Chrome's service
+// worker loads it here.
+if (typeof globalThis.importScripts === 'function' && !globalThis.grabPickStream) globalThis.importScripts('pick.js');
+
 const HOST = 'local.grab';
 
 const DEFAULT_SETTINGS = {
@@ -456,9 +461,9 @@ ext.contextMenus.onClicked.addListener(async (info, tab) => {
       let v = (ctx && ctx.video) || { url: /^https?:/.test(info.srcUrl || '') ? info.srcUrl : page, page };
       if (v.fallback) {
         // the same rule as the button: only a stream that's surely this video's
-        const usable = (await streamsForMenu(tab.id, info.frameId)).filter((x) => !x.drm);
-        const s = usable.length === 1 || ((ctx && ctx.videoCount) || 1) <= 1 ? usable[0] : null;
-        if (!s && usable.length) {
+        const list = await streamsForMenu(tab.id, info.frameId);
+        const s = globalThis.grabPickStream(list, ctx && ctx.duration, (ctx && ctx.videoCount) || 1);
+        if (!s && list.some((x) => !x.drm)) {
           notify('Pick the stream for this video', 'There are several videos here. Hover this one, press Download and choose its stream under Detected streams.');
           break;
         }
@@ -688,8 +693,18 @@ async function inspectPlaylist(url, isDash) {
     if (!res.ok) return null;
     const text = (await res.text()).slice(0, 2_000_000);
     if (isDash || /<MPD\b/i.test(text)) return inspectDash(text);
-    if (text.trimStart().startsWith('#EXTM3U')) return inspectHls(text, url);
-    return null; // not actually a playlist
+    if (!text.trimStart().startsWith('#EXTM3U')) return null; // not actually a playlist
+    const info = inspectHls(text, url);
+    // a master playlist doesn't say how long the video is; its first variant
+    // does, and that's what tells the video from an ad
+    if (info.master && info.children.length) {
+      const variant = await inspectPlaylist(info.children[0], false);
+      if (variant && !variant.master) {
+        info.duration = variant.duration;
+        info.live = variant.live;
+      }
+    }
+    return info;
   } catch {
     return null;
   }
@@ -775,6 +790,10 @@ async function onHeaders(details) {
   const isDirect = !isPlaylist && !isAudio && /^video\/(mp4|webm|quicktime|x-matroska|ogg)$/.test(type) &&
     !SEGMENT_EXT.test(url) && bytes >= (fromMediaElement ? MIN_MEDIA_ELEMENT_VIDEO_BYTES : MIN_DIRECT_BYTES);
   if (!isPlaylist && !isDirect && !isAudio) return;
+  // an ad: from an ad network, or fetched by an ad network's frame (an ad
+  // that plays in the background is otherwise the newest stream there is)
+  if (globalThis.grabIsAdUrl(url) ||
+      [details.documentUrl, details.initiator, details.originUrl].some((u) => u && globalThis.grabIsAdHost(u))) return;
 
   let tab;
   try { tab = await ext.tabs.get(details.tabId); } catch { return; }
@@ -836,5 +855,6 @@ async function streamsForMenu(tabId, frameId) {
   const list = await getStreams(tabId);
   const own = frameId == null ? [] : list.filter((s) => s.frameId === frameId);
   return (own.length ? own : list)
-    .map(({ url, label, drm, live, kind, page }) => ({ url, label, drm: !!drm, live: !!live, kind, page }));
+    .map(({ url, label, drm, live, kind, page, duration, bytes }) =>
+      ({ url, label, drm: !!drm, live: !!live, kind, page, duration: duration || 0, bytes: bytes || 0 }));
 }

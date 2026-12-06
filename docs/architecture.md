@@ -19,7 +19,7 @@ extension/ (Manifest V3)                  host/grab_host.py (runs as your user)
 
 | Part | Where | What it does |
 |---|---|---|
-| Content script | `extension/content.js`, `torrent-scan.js` | The Download button over videos; what was right-clicked; the torrents on a page |
+| Content script | `extension/content.js`, `torrent-scan.js`, `pick.js` | The Download button over videos; what was right-clicked; the torrents on a page; which detected stream is the video, not an ad (`pick.js` is shared with the background) |
 | Background | `extension/background.js` | Context menus, full-size image saving, stream detection, talking to the helper |
 | Popup | `extension/popup.html`, `popup.js` | Downloads, Torrents and Settings tabs |
 | Helper | `host/grab_host.py` | Starts, tracks, pauses and resumes downloads; Python 3.8+, standard library only |

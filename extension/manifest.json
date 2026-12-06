@@ -28,6 +28,7 @@
       ],
       "js": [
         "torrent-scan.js",
+        "pick.js",
         "content.js"
       ],
       "run_at": "document_idle",

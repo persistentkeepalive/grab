@@ -39,6 +39,7 @@
     webRequest: ns('webRequest'),
   };
 </script>
+<script src="../extension/pick.js"></script>
 <script src="../extension/background.js"></script>
 <script>
   const out = document.getElementById('out');
@@ -48,7 +49,7 @@
   let reqId = 0;
 
   // one response, as the browser reports it: request headers, then response headers
-  async function play(url, { type = 'media', ctype, length, range, status = 200, fromCache = false } = {}) {
+  async function play(url, { type = 'media', ctype, length, range, status = 200, fromCache = false, doc = TAB.url } = {}) {
     const requestId = String(++reqId);
     // a response from the browser's cache comes without a request being sent
     if (!fromCache) fire('webRequest.onSendHeaders', { requestId, tabId: TAB.id, method: 'GET', requestHeaders: [
@@ -58,9 +59,17 @@
     if (length != null) responseHeaders.push({ name: 'Content-Length', value: String(length) });
     if (range) responseHeaders.push({ name: 'Content-Range', value: range });
     fire('webRequest.onResponseStarted', { requestId, tabId: TAB.id, frameId: 0, method: 'GET', statusCode: status,
-      url, type, documentUrl: TAB.url, responseHeaders, fromCache });
+      url, type, documentUrl: doc, responseHeaders, fromCache });
     await tick();
   }
+
+  // playlists the background fetches to inspect
+  const PLAYLISTS = {
+    'https://cdn.example/show/master.m3u8': '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhi/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360\nlo/index.m3u8\n',
+    'https://cdn.example/show/hi/index.m3u8': '#EXTM3U\n#EXT-X-TARGETDURATION:10\n' + '#EXTINF:10.0,\nseg.ts\n'.repeat(60) + '#EXT-X-ENDLIST\n',
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => (url in PLAYLISTS ? new Response(PLAYLISTS[url]) : realFetch(url, opts));
 
   // a message from the popup, as the background answers it
   const ask = (msg, sender = {}) => new Promise((resolve) => fire('runtime.onMessage', msg, sender, resolve));
@@ -109,6 +118,20 @@
           && !('Cookie' in start.headers), `with the player's headers, not its cookies (${JSON.stringify(start && start.headers)})`);
     const gone = await ask({ cmd: 'grabTabMedia', tabId: TAB.id, url: 'https://elsewhere.example/x.mp3' });
     check(gone && !gone.ok && /play it again/.test(gone.error), 'something not in the list: refused');
+
+    // ads: from an ad network, from an ad network's frame, or on an ad path
+    await play('https://s0.2mdn.net/videoplayback/ad1.mp4', { ctype: 'video/mp4', length: 5 * 1048576 });
+    await play('https://cdn.example/promo-a.mp4', { ctype: 'video/mp4', length: 5 * 1048576,
+      doc: 'https://imasdk.googleapis.com/js/core/bridge3.html' });
+    await play('https://cdn.example/vast/preroll-15s.mp4', { ctype: 'video/mp4', length: 5 * 1048576 });
+    // a master playlist: its length comes from its first variant
+    await play('https://cdn.example/show/master.m3u8', { type: 'xmlhttprequest', ctype: 'application/vnd.apple.mpegurl' });
+    await tick(200);
+    const later = await ask({ cmd: 'tabMedia', tabId: TAB.id });
+    check(!later.some((m) => /ad1|promo-a|preroll/.test(m.url)), `ads aren't listed (${later.map((m) => m.url.split('/').pop()).join(', ')})`);
+    const master = later.find((m) => m.url.endsWith('master.m3u8'));
+    check(master && master.duration === 600 && /10:00/.test(master.label),
+          `a master playlist gets its length from a variant (${master && master.duration}, ${master && master.label})`);
 
     const before = state.native.length;
     await Promise.all(fire('contextMenus.onClicked', { menuItemId: 'grab-audio', srcUrl: 'https://media.chat.example/voice/e5.mp3',
