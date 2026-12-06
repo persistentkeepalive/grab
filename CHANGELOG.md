@@ -2,6 +2,18 @@
 
 What changed in each release of Grab. The newest is at the top.
 
+## Unreleased
+
+### Ads
+- **Grab no longer downloads an ad instead of the video.** On a player that
+  hides its file, the Download button used the newest stream the page
+  loaded, which was often an ad playing in the background. Streams from ad
+  networks (and from their players' frames) are no longer picked up, and
+  the button takes the stream as long as the video. When none matches, it
+  asks which stream to download instead of guessing.
+- With several videos on a page, the Download button now finds each one's
+  stream by its length instead of always asking.
+
 ## 0.4.4 (2026-12-06)
 
 0.4.3 was never published as a release, so 0.4.4 also brings everything

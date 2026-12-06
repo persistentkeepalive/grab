@@ -659,7 +659,7 @@ def test_firefox_manifest(tmp_path):
     subprocess.run([sys.executable, str(ROOT / "firefox" / "make_firefox.py"), str(ROOT / "extension"), str(out)],
                    check=True, capture_output=True)
     m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-    assert "key" not in m and m["background"] == {"scripts": ["background.js"]}
+    assert "key" not in m and m["background"] == {"scripts": ["pick.js", "background.js"]}
     assert m["browser_specific_settings"]["gecko"]["id"] == "grab@local.grab"
 
 

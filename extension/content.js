@@ -6,6 +6,8 @@
 (() => {
   if (window.__grabLoaded) return;
   window.__grabLoaded = true;
+  // an ad network's frame (an ad player): nothing here to download
+  if (globalThis.grabIsAdHost(location.href)) return;
 
   // Firefox names the API `browser`; Chromium browsers name it `chrome`
   // (checked for .runtime: a page element with id="browser" also shows up as window.browser)
@@ -94,6 +96,8 @@
       sendResponse({
         image: img ? largestSrcset(img) : null,
         video: video ? resolveVideo(video) : null,
+        // matches the video to its detected stream (an ad's is shorter)
+        duration: video ? video.duration : 0,
         // how many videos big enough for the button: with several, a detected
         // stream can't be matched to the one clicked
         videoCount: [...document.getElementsByTagName('video')].filter((v) => {
@@ -354,17 +358,15 @@
     }
 
     // Which detected stream a quality button means, for a player whose file
-    // Grab can't see (blob:/MediaSource). Only a sure answer: the one stream
-    // there is, or the newest when this is the frame's only video. With
-    // several videos and several streams it can't tell which is whose.
-    function streamFor() {
-      const usable = streams.filter((s) => !s.drm);
-      if (usable.length === 1) return usable[0];
+    // Grab can't see (blob:/MediaSource). Only a sure answer: the one as
+    // long as this video, else (the frame's only video) the longest one, so
+    // not an ad that played after it (pick.js).
+    function streamFor(video) {
       const videos = [...document.getElementsByTagName('video')].filter((v) => {
         const r = v.getBoundingClientRect();
         return r.width >= MIN_W && r.height >= MIN_H;
       });
-      return videos.length <= 1 ? usable[0] : null;
+      return globalThis.grabPickStream(streams, video.duration, videos.length);
     }
 
     let current = null;   // the <video> the button belongs to
@@ -419,6 +421,9 @@
         const r = v.getBoundingClientRect();
         if (r.width < MIN_W || r.height < MIN_H) continue;
         if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+        // an ad laid over the video: the button is for the video under it
+        const file = fileOf(v);
+        if (file && globalThis.grabIsAdUrl(file)) continue;
         const area = r.width * r.height;
         if (area < bestArea) { best = v; bestArea = area; }
       }
@@ -454,10 +459,16 @@
       if (!stream && v.fallback) {
         if (menu.classList.contains('open')) await streamsReady;
         else await (streamsReady = loadStreams());
-        stream = streamFor();
+        stream = streamFor(video);
         if (!stream && streams.some((s) => !s.drm)) {
-          // several videos and several streams: don't guess which is whose
-          await openMenu('Several videos here — pick the stream for this one');
+          // several videos and several streams, or none as long as this
+          // video: don't guess which is whose
+          const several = [...document.getElementsByTagName('video')].filter((x) => {
+            const r = x.getBoundingClientRect();
+            return r.width >= MIN_W && r.height >= MIN_H;
+          }).length > 1;
+          await openMenu(several ? 'Several videos here — pick the stream for this one'
+            : 'Not sure which stream is this video — pick it');
           return;
         }
       }

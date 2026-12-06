@@ -55,6 +55,7 @@
     storage: { onChanged: { addListener() {} } },
   };
 </script>
+<script src="../extension/pick.js"></script>
 <script src="../extension/content.js"></script>
 <script>
   const out = document.getElementById('out');
@@ -159,7 +160,74 @@
     fake.streamsDelay = 0;
     await closeAll();
 
-    // 4. a small player near the bottom: every option stays reachable
+    // 4. an ad played after the video, so it's the newest stream: the
+    // stream as long as the video is sent, not the ad
+    const withLength = (v, d) => { Object.defineProperty(v, 'duration', { value: d }); return v; };
+    const MAIN = { url: 'https://cdn.example/main.m3u8', label: '1080p · HLS · 10:00', duration: 600 };
+    const AD = { url: 'https://cdn.example/promo.m3u8', label: '720p · HLS · 0:30', duration: 30 };
+    sent.length = 0;
+    fake.streams = [AD, MAIN];
+    let solo = setVideos('<video id="main"></video>');
+    withLength(solo[0], 600.2);
+    await openMenu(solo[0]);
+    clickQuality('best');
+    await tick(60);
+    check(grabs().length === 1 && grabs()[0].url === MAIN.url, `newest stream is an ad: the video's own is sent (${grabs()[0] && grabs()[0].url})`);
+    await closeAll();
+
+    // 4b. the player doesn't know its length yet: the longest stream
+    sent.length = 0;
+    solo = setVideos('<video id="main2"></video>');
+    await openMenu(solo[0]);
+    clickQuality('best');
+    await tick(60);
+    check(grabs().length === 1 && grabs()[0].url === MAIN.url, `length unknown: the longest stream, not the newest (${grabs()[0] && grabs()[0].url})`);
+    await closeAll();
+
+    // 4c. only an ad's stream was caught: asks instead of sending it
+    sent.length = 0;
+    fake.streams = [AD];
+    solo = setVideos('<video id="main3"></video>');
+    withLength(solo[0], 600);
+    await openMenu(solo[0]);
+    clickQuality('best');
+    await tick(60);
+    const askNote = shadow().querySelector('.menu .note');
+    check(grabs().length === 0 && askNote && /pick/i.test(askNote.textContent), `only a stream of another length: asks (${askNote && askNote.textContent})`);
+    await closeAll();
+
+    // 4d. two players: the stream as long as the hovered one, without asking
+    sent.length = 0;
+    fake.streams = [AD, MAIN, { url: 'https://cdn.example/other.m3u8', label: 'HLS · 5:00', duration: 300 }];
+    const pair = setVideos('<video id="q1"></video><video id="q2"></video>');
+    withLength(pair[0], 600); withLength(pair[1], 300);
+    await openMenu(pair[1]);
+    clickQuality('best');
+    await tick(60);
+    check(grabs().length === 1 && grabs()[0].url === 'https://cdn.example/other.m3u8', `two videos: matched by length (${grabs()[0] && grabs()[0].url})`);
+    await closeAll();
+
+    // 4e. an ad network's video laid over the player: the button is the player's
+    sent.length = 0;
+    fake.streams = [MAIN];
+    const over = setVideos(`<div style="position:relative;width:320px">
+      <video id="under"></video>
+      <video id="adover" preload="none" src="https://imasdk.googleapis.com/js/core/ad.mp4"
+             style="position:absolute;left:10px;top:5px;width:300px;height:170px;margin:0"></video></div>`);
+    withLength(over[0], 600);
+    await openMenu(over[1]);
+    clickQuality('best');
+    await tick(60);
+    check(grabs().length === 1 && grabs()[0].url === MAIN.url, `ad over the player: the player's video is sent (${grabs()[0] && grabs()[0].url})`);
+    await closeAll();
+
+    // 4f. the ad checks themselves
+    check(grabIsAdUrl('https://s0.2mdn.net/videoplayback/id/x/file.mp4') && grabIsAdUrl('https://cdn.example/vast/preroll-15s.mp4')
+          && grabIsAdUrl('https://cdn.example/ads/clip.m3u8'), 'ad networks and ad paths are ads');
+    check(!grabIsAdUrl('https://cdn.example/uploads/clip.mp4') && !grabIsAdUrl('https://cdn.example/videos/roads.mp4')
+          && !grabIsAdHost('https://classifieds.example/ads/123'), 'ordinary videos and pages are not');
+
+    // 5. a small player near the bottom: every option stays reachable
     fake.streams = [];
     const small = setVideos('<video id="small"></video>');
     await openMenu(small[0]);
